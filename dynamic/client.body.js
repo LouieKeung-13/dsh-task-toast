@@ -8,7 +8,7 @@
 // ctx / React / host 等宿主符号）。
 
 /** 插件版本（与 package.json 保持同步；Host 侧会优先读真实 package.json）。 */
-const VERSION = '1.0.3'
+const VERSION = '1.0.4'
 
 /** 上游仓库 owner/repo —— 更新检查与更新命令都基于它。 */
 const REPO = 'LouieKeung-13/dsh-task-toast'
@@ -393,31 +393,34 @@ async function requestSystemNotificationPermission(NotificationApi = globalThis.
 }
 
 // The Session controller owns data; uiWorkspace owns the visible conversation.
-async function openNotificationSession(sessionId, uiWorkspace, legacySessions) {
+async function openNotificationSession(target, uiWorkspace, legacySessions) {
+  const sessionId = typeof target === 'string' ? target : target?.childSessionId
   if (!sessionId) return false
   try {
     if (typeof uiWorkspace?.openSession === 'function') {
-      const result = await uiWorkspace.openSession(sessionId)
+      const result = await uiWorkspace.openSession(target)
       if (result === false) return false
       if (typeof uiWorkspace.selection?.getSnapshot === 'function') return uiWorkspace.selection.getSnapshot()?.sessionId === sessionId
       return true
     }
-    if (typeof legacySessions?.open === 'function') return await legacySessions.open(sessionId) !== false
+    if (typeof target === 'string' && typeof legacySessions?.open === 'function') return await legacySessions.open(target) !== false
   } catch { /* Report failure to the caller rather than pretending navigation succeeded. */ }
   return false
 }
 
 // Keep each click's target across asynchronous window activation. A slower, older
 // activation must never navigate away from a notification clicked more recently.
-function createNotificationSessionOpener(uiWorkspace, legacySessions, activateWindow = async () => ({ ok: true })) {
+function createNotificationSessionOpener(uiWorkspace, legacySessions, activateWindow = async () => ({ ok: true }), isActive = () => true) {
   let latestRequest = 0
   return async (sessionId, { restoreWindow = true } = {}) => {
+    if (!isActive()) return false
     const request = ++latestRequest
     let activated = true
     if (restoreWindow) {
       try { activated = (await activateWindow())?.ok !== false }
       catch { activated = false }
     }
+    if (!isActive()) return false
     if (request !== latestRequest) return true
     const opened = await openNotificationSession(sessionId, uiWorkspace, legacySessions)
     return activated && opened
@@ -453,7 +456,29 @@ function systemNotificationExcerpt(item, showSummary = true) {
 
 const retainedSystemNotifications = new Set()
 
-function deliverSystemNotification(item, { onOpen, onFallback, onStatus, onNavigationFailure, showSummary = true, silent = true, NotificationApi = globalThis.Notification }) {
+// Each mounted Client owns its callbacks. Retire its OS banners on unload so an
+// old notification cannot call services belonging to an unloaded plugin instance.
+function createSystemNotificationDelivery() {
+  const notifications = new Set()
+  let active = true
+  return {
+    deliver(item, options) {
+      if (!active) return
+      return deliverSystemNotification(item, { ...options, isActive: () => active, retainedNotifications: notifications })
+    },
+    dispose() {
+      active = false
+      for (const notification of notifications) {
+        notification.onclick = notification.onerror = notification.onshow = notification.onclose = null
+        try { notification.close() } catch { /* The OS may have removed it already. */ }
+      }
+      notifications.clear()
+    },
+  }
+}
+
+function deliverSystemNotification(item, { onOpen, onFallback, onStatus, onNavigationFailure, showSummary = true, silent = true, NotificationApi = globalThis.Notification, isActive = () => true, retainedNotifications = retainedSystemNotifications }) {
+  if (!isActive()) return
   const permission = systemNotificationPermission(NotificationApi)
   if (permission !== 'granted') {
     onStatus(permission)
@@ -473,27 +498,40 @@ function deliverSystemNotification(item, { onOpen, onFallback, onStatus, onNavig
     const options = { body: systemNotificationExcerpt(item, showSummary), tag, renotify: false }
     if (isTaskSoundItem(item)) options.silent = !!silent
     const notification = new NotificationApi(item.title || 'DSH', options)
-    retainedSystemNotifications.add(notification)
-    if (retainedSystemNotifications.size > 200) retainedSystemNotifications.delete(retainedSystemNotifications.values().next().value)
-    notification.onshow = () => { settled = true }
-    notification.onerror = () => { retainedSystemNotifications.delete(notification); fail() }
+    retainedNotifications.add(notification)
+    if (retainedNotifications.size > 200) {
+      const oldest = retainedNotifications.values().next().value
+      retainedNotifications.delete(oldest)
+      try { oldest.close() } catch { /* Bound retained OS resources as well as JS references. */ }
+    }
+    // Keep the object retained after a banner times out: the OS may still
+    // expose it in its notification center. Click, failure or unload releases it.
+    notification.onshow = () => { if (isActive()) settled = true }
+    notification.onerror = () => { retainedNotifications.delete(notification); if (isActive()) fail() }
     notification.onclick = async () => {
+      if (!isActive()) return
       settled = true
       try { globalThis.window?.focus?.() } catch { /* The host may deny programmatic focus. */ }
       try {
-        if (item.sessionId && await onOpen(item.sessionId) === false) {
+        const target = item.sessionTarget || item.sessionId
+        if (!target) {
+          onStatus('no-session')
+        } else if (await onOpen(target) === false && isActive()) {
           onStatus('navigation-failed')
           onNavigationFailure?.()
         }
       } catch {
-        onStatus('navigation-failed')
-        onNavigationFailure?.()
+        if (isActive()) {
+          onStatus('navigation-failed')
+          onNavigationFailure?.()
+        }
       } finally {
-        retainedSystemNotifications.delete(notification)
-        notification.close()
+        retainedNotifications.delete(notification)
+        try { notification.close() } catch { /* The OS may have removed it already. */ }
       }
     }
     onStatus('submitted')
+    return notification
   } catch {
     fail()
   }
@@ -583,7 +621,8 @@ function ui(locale) {
     systemUnsupported: '当前环境使用应用内提示。',
     systemFailed: '系统通知调用失败，已切换为应用内提示。',
     systemSubmitted: '已提交系统通知，请确认设备上出现横幅。',
-    navigationFailed: '会话未能打开，请从通知历史重试。',
+    navigationFailed: '未能打开来源会话。请点击「查看结果」重试，或从会话列表打开。',
+    navigationNoSession: '这条测试通知没有来源会话。请先打开一个会话，再进入设置发送测试通知。',
     viewResult: '查看结果',
     later: '稍后',
     dismiss: '忽略',
@@ -626,7 +665,8 @@ function ui(locale) {
     systemUnsupported: 'This environment uses in-app notifications.',
     systemFailed: 'System notification failed. DSH used an in-app toast.',
     systemSubmitted: 'Submitted to the system. Check this device for a banner.',
-    navigationFailed: 'The conversation could not open. Retry from notification history.',
+    navigationFailed: 'The source conversation could not open. Retry View result or open it from the conversation list.',
+    navigationNoSession: 'This test has no source conversation. Open a conversation before sending a test from Settings.',
     viewResult: 'View result',
     later: 'Later',
     dismiss: 'Dismiss',
@@ -665,6 +705,7 @@ return {
     }
     const snoozeTimers = new Map()
     const taskSound = createTaskSoundPlayer()
+    const systemNotifications = createSystemNotificationDelivery()
 
     const timer = ctx.get('timer')
     const sessions = ctx.get('sessions')
@@ -672,6 +713,7 @@ return {
     const uiWorkspace = ctx.get('uiWorkspace')
 
     async function openSession(id) {
+      if (state.disposed) return false
       const opened = await openNotificationSession(id, uiWorkspace, sessions)
       if (!opened) { state.systemStatus = 'navigation-failed'; emitter.emit() }
       return opened
@@ -713,7 +755,9 @@ return {
       const base = {
         id: item.seq, ts: ++state.toastCounter, category: item.category,
         title: item.title, body: item.body, sessionId: item.sessionId,
-        expanded: !!item.expanded, groupCount: item.groupCount || 1,
+        sessionTarget: item.sessionTarget,
+        expanded: !!item.expanded,
+        navigationFailed: !!item.navigationFailed, groupCount: item.groupCount || 1,
         lifetime: typeof lifetime === 'number' ? lifetime : (state.config.autoDismissMs || 0),
       }
       // 同会话 / 同分类的突发通知：用 replaceSeq 指向原 toast，原地更新而非新增，避免刷屏
@@ -759,11 +803,11 @@ return {
         emitter.emit()
       }
       if (usesSystemNotification) {
-        deliverSystemNotification(item, {
+        systemNotifications.deliver(item, {
           onOpen: openSession,
           showSummary: state.config.showSummary,
           silent: !soundRequested || soundPlayed,
-          onNavigationFailure: () => { if (!state.disposed) addToast({ ...item, expanded: true }, 0) },
+          onNavigationFailure: () => { if (!state.disposed) addToast({ ...item, expanded: true, navigationFailed: true }, 0) },
           onFallback: () => { if (!state.disposed) addToast(item, lifetime) },
           onStatus: (status) => { state.systemStatus = status; emitter.emit() },
         })
@@ -808,6 +852,7 @@ return {
       win?.addEventListener('keydown', unlockSound, true)
       return () => {
         state.disposed = true
+        systemNotifications.dispose()
         win?.removeEventListener('pointerdown', unlockSound, true)
         win?.removeEventListener('keydown', unlockSound, true)
         taskSound.dispose()
@@ -834,15 +879,15 @@ return {
       function clearHistory() { host.call('tt/history/clear', {}).then(() => setHistory([])).catch(() => {}) }
       function replayHist(h) {
         state.seqLocal -= 1
-        addToast({ seq: state.seqLocal, category: h.category, sessionId: h.sessionId, title: h.title, body: h.body, groupCount: 1 }, 10000)
+        addToast({ seq: state.seqLocal, category: h.category, sessionId: h.sessionId, sessionTarget: h.sessionTarget, title: h.title, body: h.body, groupCount: 1 }, 10000)
       }
       async function doView(toast) {
         const canNav = cfg.viewBehavior === 'navigate' && !!toast.sessionId
         if (canNav) {
-          if (await openSession(toast.sessionId)) dismissToast(toast.id)
+          if (await openSession(toast.sessionTarget || toast.sessionId)) dismissToast(toast.id)
           else {
             const failed = state.toasts.find((entry) => entry.id === toast.id)
-            if (failed) { failed.expanded = true; emitter.emit() }
+            if (failed) { failed.expanded = true; failed.navigationFailed = true; emitter.emit() }
           }
         }
         else { const idx = state.toasts.findIndex((t2) => t2.id === toast.id); if (idx >= 0) { state.toasts[idx] = Object.assign({}, state.toasts[idx], { expanded: !state.toasts[idx].expanded }); emitter.emit() } }
@@ -888,6 +933,7 @@ return {
             toast.groupCount > 1 ? React.createElement('span', { key: 'g', className: 'dsh-tt-group-badge' }, '×' + toast.groupCount) : null
           ),
           (cfg.showSummary || toast.category === 'test') ? React.createElement('div', { key: 'body', className: bodyClass }, toast.body || '') : null,
+          toast.navigationFailed ? React.createElement('div', { key: 'navigation-error', role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary, #c62828)', fontSize: '12px', overflowWrap: 'anywhere' } }, t.navigationFailed + (toast.sessionId ? ' · ' + toast.sessionId : '')) : null,
           toast.expanded ? React.createElement('button', {
             key: 'copy', className: 'dsh-tt-btn dsh-tt-btn--primary', style: { flex: 'none', marginTop: '2px' },
             onClick: (e) => { e.stopPropagation(); try { if (navigator && navigator.clipboard) navigator.clipboard.writeText(toast.body || '') } catch (err) { /* ignore */ } },
@@ -928,7 +974,7 @@ return {
               React.createElement('div', { key: 'b', className: 'dsh-tt-hist-body' }, (h.body || '').slice(0, 80)),
               React.createElement('div', { key: 'm', className: 'dsh-tt-hist-meta' },
                 React.createElement('span', null, timeAgo(h.ts)),
-                h.sessionId ? React.createElement('button', { key: 'v', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => openSession(h.sessionId) }, t.viewResult) : null,
+                h.sessionId ? React.createElement('button', { key: 'v', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => openSession(h.sessionTarget || h.sessionId) }, t.viewResult) : null,
                 React.createElement('button', { key: 'r', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => replayHist(h) }, t.replay)
               )
             ))
@@ -947,7 +993,7 @@ return {
       const t = ui(cfg.locale)
       const [permission, setPermission] = React.useState(systemNotificationPermission)
       const [, rerenderSystem] = React.useState(0)
-      const messageKeys = { granted: 'systemGranted', default: 'systemDefault', denied: 'systemDenied', unsupported: 'systemUnsupported', failed: 'systemFailed', submitted: 'systemSubmitted', 'navigation-failed': 'navigationFailed', 'sound-unavailable': 'soundUnavailable' }
+      const messageKeys = { granted: 'systemGranted', default: 'systemDefault', denied: 'systemDenied', unsupported: 'systemUnsupported', failed: 'systemFailed', submitted: 'systemSubmitted', 'navigation-failed': 'navigationFailed', 'no-session': 'navigationNoSession', 'sound-unavailable': 'soundUnavailable' }
       const refreshPermission = () => setPermission(systemNotificationPermission())
       React.useEffect(() => {
         const unsubscribe = emitter.subscribe(() => { refreshPermission(); rerenderSystem((n) => n + 1) })
@@ -1053,7 +1099,10 @@ return {
         ),
         selectRow(t.autoDismiss, null, React.createElement('input', { className: 'dsh-tt-input', type: 'number', min: '0', step: '1', value: String(cfg.autoDismissMs), style: { width: '90px' }, onChange: (e) => { const v = parseInt(e.target.value, 10); update({ autoDismissMs: isNaN(v) ? 0 : v }) } })),
         React.createElement('div', { className: 'dsh-tt-actions-row' },
-          React.createElement('button', { className: 'dsh-tt-btn-lg', onClick: () => { host.call('tt/test', { sessionId: uiWorkspace?.selection?.getSnapshot()?.sessionId || null }).catch(() => { /* ignore */ }) } }, t.testBtn)
+          React.createElement('button', { className: 'dsh-tt-btn-lg', onClick: () => {
+            const sessionId = uiWorkspace?.selection?.getSnapshot()?.sessionId || null
+            host.call('tt/test', { sessionId }).catch(() => { /* ignore */ })
+          } }, t.testBtn)
         )
       )
     }

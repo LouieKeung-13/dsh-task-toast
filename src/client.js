@@ -8,7 +8,7 @@
 // 作为动态插件使用时，请粘贴构建产物 dynamic/client.body.js（npm run build:dynamic）。
 // 本文件使用动态插件环境提供的全局 React / host / styles。
 import { POSITIONS, VIEW_BEHAVIORS, LOCALES, LEVELS, SOUND_LEVELS, CATEGORY_KEYS, PRESETS, applyPreset, matchPreset, DEFAULT_CONFIG } from './config.js'
-import { createForegroundReporter, openNotificationSession, watchNotificationSelection, deliverSystemNotification, createTaskSoundPlayer, readSoundPreference, saveSoundPreference, requestSystemNotificationPermission, systemNotificationPermission } from './browser-notifications.js'
+import { createForegroundReporter, openNotificationSession, watchNotificationSelection, createSystemNotificationDelivery, createTaskSoundPlayer, readSoundPreference, saveSoundPreference, requestSystemNotificationPermission, systemNotificationPermission } from './browser-notifications.js'
 
 // ---------- 多语言 UI 文案 ----------
 function ui(locale) {
@@ -40,7 +40,8 @@ function ui(locale) {
     systemUnsupported: '当前环境使用应用内提示。',
     systemFailed: '系统通知调用失败，已切换为应用内提示。',
     systemSubmitted: '已提交系统通知，请确认设备上出现横幅。',
-    navigationFailed: '会话未能打开，请从通知历史重试。',
+    navigationFailed: '未能打开来源会话。请点击「查看结果」重试，或从会话列表打开。',
+    navigationNoSession: '这条测试通知没有来源会话。请先打开一个会话，再进入设置发送测试通知。',
     viewResult: '查看结果',
     later: '稍后',
     dismiss: '忽略',
@@ -83,7 +84,8 @@ function ui(locale) {
     systemUnsupported: 'This environment uses in-app notifications.',
     systemFailed: 'System notification failed. DSH used an in-app toast.',
     systemSubmitted: 'Submitted to the system. Check this device for a banner.',
-    navigationFailed: 'The conversation could not open. Retry from notification history.',
+    navigationFailed: 'The source conversation could not open. Retry View result or open it from the conversation list.',
+    navigationNoSession: 'This test has no source conversation. Open a conversation before sending a test from Settings.',
     viewResult: 'View result',
     later: 'Later',
     dismiss: 'Dismiss',
@@ -122,6 +124,7 @@ export default {
     }
     const snoozeTimers = new Map()
     const taskSound = createTaskSoundPlayer()
+    const systemNotifications = createSystemNotificationDelivery()
 
     const timer = ctx.get('timer')
     const sessions = ctx.get('sessions')
@@ -129,6 +132,7 @@ export default {
     const uiWorkspace = ctx.get('uiWorkspace')
 
     async function openSession(id) {
+      if (state.disposed) return false
       const opened = await openNotificationSession(id, uiWorkspace, sessions)
       if (!opened) { state.systemStatus = 'navigation-failed'; emitter.emit() }
       return opened
@@ -170,7 +174,9 @@ export default {
       const base = {
         id: item.seq, ts: ++state.toastCounter, category: item.category,
         title: item.title, body: item.body, sessionId: item.sessionId,
-        expanded: !!item.expanded, groupCount: item.groupCount || 1,
+        sessionTarget: item.sessionTarget,
+        expanded: !!item.expanded,
+        navigationFailed: !!item.navigationFailed, groupCount: item.groupCount || 1,
         lifetime: typeof lifetime === 'number' ? lifetime : (state.config.autoDismissMs || 0),
       }
       // 同会话 / 同分类的突发通知：用 replaceSeq 指向原 toast，原地更新而非新增，避免刷屏
@@ -216,11 +222,11 @@ export default {
         emitter.emit()
       }
       if (usesSystemNotification) {
-        deliverSystemNotification(item, {
+        systemNotifications.deliver(item, {
           onOpen: openSession,
           showSummary: state.config.showSummary,
           silent: !soundRequested || soundPlayed,
-          onNavigationFailure: () => { if (!state.disposed) addToast({ ...item, expanded: true }, 0) },
+          onNavigationFailure: () => { if (!state.disposed) addToast({ ...item, expanded: true, navigationFailed: true }, 0) },
           onFallback: () => { if (!state.disposed) addToast(item, lifetime) },
           onStatus: (status) => { state.systemStatus = status; emitter.emit() },
         })
@@ -265,6 +271,7 @@ export default {
       win?.addEventListener('keydown', unlockSound, true)
       return () => {
         state.disposed = true
+        systemNotifications.dispose()
         win?.removeEventListener('pointerdown', unlockSound, true)
         win?.removeEventListener('keydown', unlockSound, true)
         taskSound.dispose()
@@ -291,15 +298,15 @@ export default {
       function clearHistory() { host.call('tt/history/clear', {}).then(() => setHistory([])).catch(() => {}) }
       function replayHist(h) {
         state.seqLocal -= 1
-        addToast({ seq: state.seqLocal, category: h.category, sessionId: h.sessionId, title: h.title, body: h.body, groupCount: 1 }, 10000)
+        addToast({ seq: state.seqLocal, category: h.category, sessionId: h.sessionId, sessionTarget: h.sessionTarget, title: h.title, body: h.body, groupCount: 1 }, 10000)
       }
       async function doView(toast) {
         const canNav = cfg.viewBehavior === 'navigate' && !!toast.sessionId
         if (canNav) {
-          if (await openSession(toast.sessionId)) dismissToast(toast.id)
+          if (await openSession(toast.sessionTarget || toast.sessionId)) dismissToast(toast.id)
           else {
             const failed = state.toasts.find((entry) => entry.id === toast.id)
-            if (failed) { failed.expanded = true; emitter.emit() }
+            if (failed) { failed.expanded = true; failed.navigationFailed = true; emitter.emit() }
           }
         }
         else { const idx = state.toasts.findIndex((t2) => t2.id === toast.id); if (idx >= 0) { state.toasts[idx] = Object.assign({}, state.toasts[idx], { expanded: !state.toasts[idx].expanded }); emitter.emit() } }
@@ -345,6 +352,7 @@ export default {
             toast.groupCount > 1 ? React.createElement('span', { key: 'g', className: 'dsh-tt-group-badge' }, '×' + toast.groupCount) : null
           ),
           (cfg.showSummary || toast.category === 'test') ? React.createElement('div', { key: 'body', className: bodyClass }, toast.body || '') : null,
+          toast.navigationFailed ? React.createElement('div', { key: 'navigation-error', role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary, #c62828)', fontSize: '12px', overflowWrap: 'anywhere' } }, t.navigationFailed + (toast.sessionId ? ' · ' + toast.sessionId : '')) : null,
           toast.expanded ? React.createElement('button', {
             key: 'copy', className: 'dsh-tt-btn dsh-tt-btn--primary', style: { flex: 'none', marginTop: '2px' },
             onClick: (e) => { e.stopPropagation(); try { if (navigator && navigator.clipboard) navigator.clipboard.writeText(toast.body || '') } catch (err) { /* ignore */ } },
@@ -385,7 +393,7 @@ export default {
               React.createElement('div', { key: 'b', className: 'dsh-tt-hist-body' }, (h.body || '').slice(0, 80)),
               React.createElement('div', { key: 'm', className: 'dsh-tt-hist-meta' },
                 React.createElement('span', null, timeAgo(h.ts)),
-                h.sessionId ? React.createElement('button', { key: 'v', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => openSession(h.sessionId) }, t.viewResult) : null,
+                h.sessionId ? React.createElement('button', { key: 'v', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => openSession(h.sessionTarget || h.sessionId) }, t.viewResult) : null,
                 React.createElement('button', { key: 'r', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => replayHist(h) }, t.replay)
               )
             ))
@@ -404,7 +412,7 @@ export default {
       const t = ui(cfg.locale)
       const [permission, setPermission] = React.useState(systemNotificationPermission)
       const [, rerenderSystem] = React.useState(0)
-      const messageKeys = { granted: 'systemGranted', default: 'systemDefault', denied: 'systemDenied', unsupported: 'systemUnsupported', failed: 'systemFailed', submitted: 'systemSubmitted', 'navigation-failed': 'navigationFailed', 'sound-unavailable': 'soundUnavailable' }
+      const messageKeys = { granted: 'systemGranted', default: 'systemDefault', denied: 'systemDenied', unsupported: 'systemUnsupported', failed: 'systemFailed', submitted: 'systemSubmitted', 'navigation-failed': 'navigationFailed', 'no-session': 'navigationNoSession', 'sound-unavailable': 'soundUnavailable' }
       const refreshPermission = () => setPermission(systemNotificationPermission())
       React.useEffect(() => {
         const unsubscribe = emitter.subscribe(() => { refreshPermission(); rerenderSystem((n) => n + 1) })
@@ -510,7 +518,10 @@ export default {
         ),
         selectRow(t.autoDismiss, null, React.createElement('input', { className: 'dsh-tt-input', type: 'number', min: '0', step: '1', value: String(cfg.autoDismissMs), style: { width: '90px' }, onChange: (e) => { const v = parseInt(e.target.value, 10); update({ autoDismissMs: isNaN(v) ? 0 : v }) } })),
         React.createElement('div', { className: 'dsh-tt-actions-row' },
-          React.createElement('button', { className: 'dsh-tt-btn-lg', onClick: () => { host.call('tt/test', { sessionId: uiWorkspace?.selection?.getSnapshot()?.sessionId || null }).catch(() => { /* ignore */ }) } }, t.testBtn)
+          React.createElement('button', { className: 'dsh-tt-btn-lg', onClick: () => {
+            const sessionId = uiWorkspace?.selection?.getSnapshot()?.sessionId || null
+            host.call('tt/test', { sessionId }).catch(() => { /* ignore */ })
+          } }, t.testBtn)
         )
       )
     }

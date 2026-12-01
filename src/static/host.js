@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { activateDesktopWindow, isDesktopActivationRequest, isCardActionRequest } from './desktop-activation.js'
+import { activateDesktopWindow, isDesktopActivationRequest } from './desktop-activation.js'
 import {
   CATEGORY_KEYS,
   DEFAULT_CONFIG,
@@ -71,6 +71,7 @@ const I18N = {
     errorBody: (s) => (s ? '会话「' + s + '」执行出错' : '会话执行出错'),
     testTitle: '测试通知',
     testBody: '这是一条来自任务提示插件的测试消息，用于验证通知链路。',
+    testNoSession: '这是显示测试，没有来源会话；要验证跳转，请先打开一个会话再发送测试通知。',
     cardProbeBody: '如果你看到这张卡片浮在所有窗口之上，说明独立卡片工作正常。点任意按钮即可关闭。',
     viewResult: '查看结果',
     later: '稍后',
@@ -85,6 +86,7 @@ const I18N = {
     errorBody: (s) => (s ? 'Task in “' + s + '” failed' : 'Session task failed'),
     testTitle: 'Test notification',
     testBody: 'This is a test message from the task-toast plugin, used to verify the pipeline.',
+    testNoSession: 'Display test only; no source conversation. To test navigation, open a conversation before sending a test.',
     cardProbeBody: 'If this card floats above every window, the standalone card works. Click any button to close it.',
     viewResult: 'View result',
     later: 'Later',
@@ -100,7 +102,7 @@ function i18n(cfg) {
 
 export default {
   name: 'dsh-task-toast',
-  inject: ['timer', 'webServer'],
+  inject: ['timer', 'webServer', 'connection'],
   apply(ctx) {
     console.log('[dsh-task-toast] host apply() 开始执行（dsh-task-toast 宿主插件已加载）')
     const runtimeKey = Symbol.for('dsh-task-toast.runtime-state.v1')
@@ -226,13 +228,11 @@ export default {
     }
 
     // ---------- 独立置顶小卡片（scripts/card.ps1） ----------
-    // 与 topmost 的区别：不抬 dsh 大窗口，而是起一个独立的无边框浮窗，
-    // 只占屏幕一角、真·TopMost、不抢焦点，按钮点击后 POST 回 /card-action。
-    const cardChildren = new Map()   // slot -> child
-    const cardItems = new Map()      // id(seq) -> item（供 /card-action 回调查详情）
+    // 卡片按钮只通过其 Host 创建的子进程 stdout 返回动作，不开放本机 HTTP 回调。
+    const cardChildren = new Map()   // slot -> child; retained until the card process exits
+    const cardItems = new Map()      // id(seq) -> trusted notification captured by that Host
     let cardSeq = 0
     let latestCardView = 0
-    let selfPort = 0                 // 从任意一条入站请求的 Host 头里学到的监听端口
     // 最近一次卡片结果（/version 暴露给设置页：卡片没弹出来时能直接看到原因）
     let lastCard = { at: 0, ok: false, error: '尚未弹出过卡片' }
 
@@ -277,7 +277,7 @@ export default {
         const p = historyPath()
         if (!p) return
         const list = loadHistory()
-        list.unshift({ seq: item.seq, category: item.category, sessionId: item.sessionId, title: item.title, body: item.body, ts: Date.now() })
+        list.unshift({ seq: item.seq, category: item.category, sessionId: item.sessionId, ...(item.sessionTarget ? { sessionTarget: item.sessionTarget } : {}), title: item.title, body: item.body, ts: Date.now() })
         mkdirSync(dirname(p), { recursive: true })
         writeFileSync(p, JSON.stringify(list.slice(0, 200)))
       } catch (e) { /* 历史写入失败绝不影响通知主链路 */ }
@@ -382,7 +382,6 @@ export default {
         '-File', CARD_SCRIPT,
         '-Title', String(item.title || '').replace(/[\r\n]+/g, ' ').slice(0, 120),
         '-Body', String(item.body || '').replace(/[\r\n]+/g, ' ').slice(0, 300),
-        '-SessionId', String(item.sessionId || ''),
         '-Locale', config.locale === 'en' ? 'en' : 'zh',
         '-Position', String(config.position || 'bottom-right'),
         '-Theme', String(config.theme || 'auto'),
@@ -395,7 +394,6 @@ export default {
         '-BtnLater', t.later,
         '-BtnIgnore', t.dismiss,
       ]
-      if (selfPort) args.push('-CallbackUrl', 'http://127.0.0.1:' + selfPort + '/dsh-task-toast/card-action')
       return args
     }
 
@@ -439,6 +437,44 @@ export default {
     }
 
 
+    function acceptCardAction(id, action, slot, child) {
+      if (disposed || cardChildren.get(slot) !== child) return false
+      if (action !== 'view' && action !== 'later' && action !== 'ignore') return false
+      const item = cardItems.get(id)
+      if (!item) return false
+      cardItems.delete(id)
+      console.log('[dsh-task-toast] 卡片进程动作：action=' + action + ' id=' + id)
+
+      if (action === 'view') {
+        const sessionId = item.sessionId || null
+        const request = ++latestCardView
+        Promise.resolve().then(() => activateDesktopWindow()).then((activation) => {
+          if (disposed || request !== latestCardView) return
+          const navigation = {
+            seq: ++seq, kind: 'card-view', category: 'noop', sessionId,
+            sessionTarget: item.sessionTarget, title: '', body: '', silent: true, activation,
+          }
+          queue.push(navigation)
+          if (queue.length > MAX_QUEUE) queue.shift()
+          while (waiters.length) {
+            const waiter = waiters.shift()
+            try { if (waiter.dispose) waiter.dispose() } catch (e) { /* ignore */ }
+            try { waiter.resolve({ items: [navigation], seq: seq }) } catch (e) { /* ignore */ }
+          }
+        }).catch((error) => {
+          console.warn('[dsh-task-toast] 卡片点击后激活 Desktop 失败：' + String((error && error.message) || error))
+        })
+        return true
+      }
+
+      if (action === 'later' && ctx.timer && typeof ctx.timer.timeout === 'function') {
+        ctx.timer.timeout(() => {
+          if (!disposed) notify(item.category, item.sessionId, item.title, item.body, undefined, item.sessionTarget)
+        }, 5 * 60 * 1000)
+      }
+      return true
+    }
+
     function spawnCard(item) {
       return new Promise((resolve) => {
         if (!cardSupported() || disposed) { resolve({ ok: false, error: 'card script unavailable' }); return }
@@ -466,7 +502,7 @@ export default {
         const startedAt = Date.now()
         let settled = false
         let stderrBuf = ''
-        let outBuf = ''
+        let stdoutBuffer = ''
         let stage = 'boot'
         let watchdog = null
         const release = () => {
@@ -505,22 +541,35 @@ export default {
         try {
           if (child.stderr) child.stderr.on('data', (d) => { stderrBuf += String(d); if (stderrBuf.length > 4000) stderrBuf = stderrBuf.slice(-2000) })
           if (child.stdout) child.stdout.on('data', (d) => {
-            outBuf += String(d)
-            // 逐行解析阶段打点 {"stage":"xxx","ms":n}
-            try {
-              const lines = String(d).split(/\r?\n/)
-              for (const ln of lines) {
-                const m = ln.match(/"stage"\s*:\s*"([^"]+)"/)
-                if (m && m[1]) stage = m[1]
+            stdoutBuffer += String(d)
+            // The child writes newline-delimited JSON. Keep partial chunks until
+            // complete; bound malformed/no-newline output to avoid unbounded memory.
+            if (stdoutBuffer.length > 8192) {
+              const lastNewline = stdoutBuffer.lastIndexOf('\n')
+              stdoutBuffer = lastNewline >= 0 ? stdoutBuffer.slice(lastNewline + 1) : stdoutBuffer.slice(-4096)
+            }
+            let newline
+            while ((newline = stdoutBuffer.indexOf('\n')) >= 0) {
+              const line = stdoutBuffer.slice(0, newline).trim()
+              stdoutBuffer = stdoutBuffer.slice(newline + 1)
+              if (!line || line.length > 4096) continue
+              let message
+              try { message = JSON.parse(line) } catch { continue }
+              if (message && typeof message.stage === 'string') {
+                stage = message.stage
+                if (stage === 'shown') settle(true, '')
               }
-            } catch (e) { /* ignore */ }
-            if (outBuf.indexOf('"stage":"shown"') >= 0) { release(); settle(true, '') }
+              if (message && message.type === 'card-action') {
+                acceptCardAction(id, message.action, slot, child)
+              }
+            }
           })
         } catch (e) { /* ignore */ }
 
         child.on('error', (e) => settle(false, 'spawn error: ' + ((e && e.message) || e)))
         child.on('close', (code) => {
           release()
+          cardItems.delete(id)
           if (!settled) {
             const tail = stderrBuf ? ' · ' + stderrBuf.slice(-160).replace(/\s+/g, ' ') : ''
             settle(false, '进程提前退出 code=' + code + '（阶段=' + stage + '，耗时 ' + (Date.now() - startedAt) + 'ms）' + tail)
@@ -605,20 +654,6 @@ export default {
       })
     }
 
-    /**
-     * 从入站请求的 Host 头里学出本服务监听端口 —— 卡片要用它回调 /card-action。
-     * 比猜端口可靠：页面每几秒就长轮询一次，启动后很快就能拿到。
-     */
-    function learnPort(req) {
-      if (selfPort) return
-      try {
-        const host = req && req.headers && (req.headers.host || req.headers.Host)
-        if (!host) return
-        const m = String(host).match(/:(\d{2,5})$/)
-        if (m) selfPort = Number(m[1]) || 0
-      } catch (e) { /* ignore */ }
-    }
-
     /** 把一条通知放进长轮询队列并唤醒所有挂起的等待者（页面随即渲染）。 */
     function enqueueVisible(item) {
       queue.push(item)
@@ -656,7 +691,7 @@ export default {
     }
 
     /** 入队一条通知（已按配置过滤），并唤醒所有挂起的长轮询等待者。 */
-    function notify(category, sessionId, title, body, focusAtEvent) {
+    function notify(category, sessionId, title, body, focusAtEvent, sessionTarget) {
       if (disposed || !config.enabled) return
       const level = config.categories[category]
       if (!level || level === 'off') return
@@ -678,6 +713,7 @@ export default {
         seq: ++seq,
         category: category,
         sessionId: sessionId || null,
+        ...(sessionTarget ? { sessionTarget } : {}),
         title: String(title || '通知').slice(0, 120),
         body: String(body || '').slice(0, 4000),
         replaceSeq: replaceSeq,
@@ -814,13 +850,13 @@ export default {
         if (index < 0) return
         const body = intent.includeSummary && config.showSummary ? appendSummary(makeBody(title), summary) : makeBody(title)
         runtime.pending.splice(index, 1)
-        notify(intent.category, intent.sessionId, makeTitle(title), body, intent.focus)
+        notify(intent.category, intent.sessionId, makeTitle(title), body, intent.focus, intent.sessionTarget)
       }).catch(() => { /* leave the plain intent for a later replacement */ })
     }
 
-    function enqueueAfterTitle(category, sessionId, makeTitle, makeBody, focusAtEvent, includeSummary) {
+    function enqueueAfterTitle(category, sessionId, makeTitle, makeBody, focusAtEvent, includeSummary, sessionTarget) {
       if (disposed) return
-      const intent = { category, sessionId: sessionId || null, title: makeTitle(), body: makeBody(), focus: focusAtEvent || snapshotFocus(sessionId), includeSummary: !!includeSummary }
+      const intent = { category, sessionId: sessionId || null, title: makeTitle(), body: makeBody(), focus: focusAtEvent || snapshotFocus(sessionId), includeSummary: !!includeSummary, ...(sessionTarget ? { sessionTarget } : {}) }
       runtime.pending.push(intent)
       if (runtime.pending.length > MAX_QUEUE) runtime.pending.shift()
       finishPending(intent, makeTitle, makeBody)
@@ -834,6 +870,27 @@ export default {
     } else {
       const safeRegister = (label, spec) => {
         try {
+          const handler = spec.handler
+          spec.handler = (req, res) => {
+            let rejection
+            try {
+              const connection = ctx.get('connection')
+              if (!connection || typeof connection.requestRejection !== 'function') {
+                sendJson(res, 503, { ok: false, error: 'access-check-unavailable' })
+                return
+              }
+              rejection = connection.requestRejection(req)
+            } catch {
+              sendJson(res, 503, { ok: false, error: 'access-check-unavailable' })
+              return
+            }
+            if (rejection === undefined) return handler(req, res)
+            if (rejection === 401 || rejection === 403) {
+              sendJson(res, rejection, { ok: false })
+              return
+            }
+            sendJson(res, 503, { ok: false, error: 'access-check-unavailable' })
+          }
           ctx.effect(() => ctx.webServer.register(spec))
         } catch (e) {
           console.error('[dsh-task-toast] 注册路由失败 ' + label + ':', e && e.message ? e.message : e)
@@ -899,7 +956,7 @@ export default {
             category: 'test',
             sessionId: sessionId,
             title: t.testTitle,
-            body: t.testBody,
+            body: sessionId ? t.testBody : t.testNoSession,
           }
           if (config.categories.task === 'system') {
             item.delivery = 'system'
@@ -928,7 +985,6 @@ export default {
         path: '/dsh-task-toast/poll',
         handler: (req, res) => {
           if (req.method !== 'GET') { sendJson(res, 405, { ok: false }); return }
-          learnPort(req)
           let since = 0
           try {
             const url = new URL(req.url, 'http://localhost')
@@ -1011,7 +1067,6 @@ export default {
         path: '/dsh-task-toast/topmost',
         handler: async (req, res) => {
           if (req.method !== 'POST') { sendJson(res, 405, { ok: false }); return }
-          learnPort(req)
           const body = await readJson(req)
           const action = body && body.action === 'restore' ? 'restore' : body && body.action === 'probe' ? 'probe' : 'hold'
           if (action === 'restore') {
@@ -1043,54 +1098,12 @@ export default {
         },
       })
 
-      // 卡片按钮回调：view = 跳转会话；later = 5 分钟后重新提醒；ignore = 丢弃
+      // Deprecated native callback route remains authenticated and never reads a body.
+      // The Windows card now reports actions through its Host-owned process pipe.
       safeRegister('/card-action', {
         kind: 'exact',
         path: '/dsh-task-toast/card-action',
-        handler: async (req, res) => {
-          if (req.method !== 'POST') { sendJson(res, 405, { ok: false }); return }
-          if (!isCardActionRequest(req)) { sendJson(res, 403, { ok: false }); return }
-          learnPort(req)
-          const body = await readJson(req)
-          const id = body && body.id !== undefined ? String(body.id) : ''
-          const action = body && typeof body.action === 'string' ? body.action : ''
-          const item = cardItems.get(id) || null
-          if (!item) { sendJson(res, 404, { ok: false, error: 'card-unavailable' }); return }
-          cardItems.delete(id)
-          console.log('[dsh-task-toast] 卡片回调：action=' + action + ' id=' + id)
-
-          if (action === 'view') {
-            const sessionId = item.sessionId || null
-            const request = ++latestCardView
-            const activation = await activateDesktopWindow()
-            if (disposed) { sendJson(res, 503, { ok: false, error: 'plugin-reloading' }); return }
-            if (request === latestCardView) {
-              const navigation = { seq: ++seq, kind: 'card-view', category: 'noop', sessionId, title: '', body: '', silent: true, activation }
-              queue.push(navigation)
-              if (queue.length > MAX_QUEUE) queue.shift()
-              while (waiters.length) {
-                const w = waiters.shift()
-                try { if (w.dispose) w.dispose() } catch (e) { /* ignore */ }
-                try { w.resolve({ items: [navigation], seq: seq }) } catch (e) { /* ignore */ }
-              }
-            }
-            sendJson(res, 200, { ok: activation.ok, action: 'view', sessionId: sessionId, activation })
-            return
-          }
-
-          if (action === 'later' && item) {
-            if (ctx.timer && typeof ctx.timer.timeout === 'function') {
-              ctx.timer.timeout(() => {
-                if (disposed) return
-                notify(item.category, item.sessionId, item.title, item.body)
-              }, 5 * 60 * 1000)
-            }
-            sendJson(res, 200, { ok: true, action: 'later', snoozeMs: 5 * 60 * 1000 })
-            return
-          }
-
-          sendJson(res, 200, { ok: true, action: action || 'ignore' })
-        },
+        handler: (_req, res) => sendJson(res, 410, { ok: false, error: 'deprecated-action-channel' }),
       })
 
       safeRegister('/card', {
@@ -1098,7 +1111,6 @@ export default {
         path: '/dsh-task-toast/card',
         handler: async (req, res) => {
           if (req.method !== 'POST') { sendJson(res, 405, { ok: false }); return }
-          learnPort(req)
           const body = await readJson(req)
           const action = body && body.action === 'close-all' ? 'close-all' : 'probe'
           if (action === 'close-all') {
@@ -1153,15 +1165,20 @@ export default {
     ctx.on('subagent/end', (info) => {
       try {
         const sessionId = info && info.id ? info.id : undefined
+        const sessionTarget = info?.local === true
+          && typeof info.parentSessionId === 'string' && info.parentSessionId
+          && typeof sessionId === 'string' && sessionId
+          ? { parentSessionId: info.parentSessionId, childSessionId: sessionId, mode: 'unknown' }
+          : undefined
         const stop = info && info.stopReason
         if (stop === 'completed') {
           const focusAtEvent = snapshotFocus(sessionId)
           const t = i18n(config)
-          enqueueAfterTitle('task', sessionId, (s) => t.taskDone(s), (s) => t.taskDoneBody(s), focusAtEvent, true)
+          enqueueAfterTitle('task', sessionId, (s) => t.taskDone(s), (s) => t.taskDoneBody(s), focusAtEvent, true, sessionTarget)
         } else if (stop === 'error') {
           const focusAtEvent = snapshotFocus(sessionId)
           const t = i18n(config)
-          enqueueAfterTitle('error', sessionId, (s) => t.error(s), (s) => t.errorBody(s), focusAtEvent)
+          enqueueAfterTitle('error', sessionId, (s) => t.error(s), (s) => t.errorBody(s), focusAtEvent, false, sessionTarget)
         }
       } catch (e) { console.error(e) }
     })

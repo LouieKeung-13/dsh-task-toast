@@ -18,6 +18,7 @@ const I18N = {
     errorBody: (s) => (s ? '会话「' + s + '」执行出错' : '会话执行出错'),
     testTitle: '测试通知',
     testBody: '这是一条来自任务提示插件的测试消息，用于验证通知链路。',
+    testNoSession: '这是显示测试，没有来源会话；要验证跳转，请先打开一个会话再发送测试通知。',
   },
   en: {
     taskDone: (s) => (s ? 'Task completed · ' + s : 'Task completed'),
@@ -26,6 +27,7 @@ const I18N = {
     errorBody: (s) => (s ? 'Task in “' + s + '” failed' : 'Session task failed'),
     testTitle: 'Test notification',
     testBody: 'This is a test message from the task-toast plugin, used to verify the pipeline.',
+    testNoSession: 'Display test only; no source conversation. To test navigation, open a conversation before sending a test.',
   },
 }
 function i18n(cfg) {
@@ -61,7 +63,7 @@ export default {
     function loadHistory() { return memHistory.slice() }
     function recordHistory(item) {
       try {
-        memHistory.unshift({ seq: item.seq, category: item.category, sessionId: item.sessionId, title: item.title, body: item.body, ts: Date.now() })
+        memHistory.unshift({ seq: item.seq, category: item.category, sessionId: item.sessionId, ...(item.sessionTarget ? { sessionTarget: item.sessionTarget } : {}), title: item.title, body: item.body, ts: Date.now() })
         if (memHistory.length > 200) memHistory.length = 200
       } catch (e) { /* ignore */ }
     }
@@ -115,7 +117,7 @@ export default {
     }
 
     /** 入队一条通知（已按配置过滤），并唤醒所有挂起的长轮询等待者。 */
-    function notify(category, sessionId, title, body, focusAtEvent) {
+    function notify(category, sessionId, title, body, focusAtEvent, sessionTarget) {
       if (disposed || !config.enabled) return
       const level = config.categories[category]
       if (!level || level === 'off') return
@@ -137,6 +139,7 @@ export default {
         seq: ++seq,
         category: category,
         sessionId: sessionId || null,
+        ...(sessionTarget ? { sessionTarget } : {}),
         title: String(title || '通知').slice(0, 120),
         body: String(body || '').slice(0, 4000),
         replaceSeq: replaceSeq,
@@ -269,7 +272,7 @@ export default {
     }
 
     /** 异步读取标题和可选结果摘要，超时则保留通用文案。 */
-    function enqueueAfterTitle(category, sessionId, makeTitle, makeBody, focusAtEvent, includeSummary) {
+    function enqueueAfterTitle(category, sessionId, makeTitle, makeBody, focusAtEvent, includeSummary, sessionTarget) {
       const focus = focusAtEvent || snapshotFocus(sessionId)
       const titleRead = boundedRead(() => readTitle(sessionId), undefined)
       const summaryRead = includeSummary && config.showSummary
@@ -277,7 +280,7 @@ export default {
         : Promise.resolve('')
       Promise.all([titleRead, summaryRead]).then(([title, summary]) => {
         const body = includeSummary ? appendSummary(makeBody(title), summary) : makeBody(title)
-        notify(category, sessionId, makeTitle(title), body, focus)
+        notify(category, sessionId, makeTitle(title), body, focus, sessionTarget)
       }).catch(() => { /* ignore */ })
     }
 
@@ -331,7 +334,7 @@ export default {
         category: 'test',
         sessionId: sessionId,
         title: t.testTitle,
-        body: t.testBody,
+        body: sessionId ? t.testBody : t.testNoSession,
       }
       if (system) item.delivery = 'system'
       queue.push(item)
@@ -353,15 +356,17 @@ export default {
     ctx.on('subagent/end', (info) => {
       try {
         const sessionId = info && info.id ? info.id : undefined
+        const sessionTarget = info?.local === true && typeof info.parentSessionId === 'string' && info.parentSessionId && sessionId
+          ? { parentSessionId: info.parentSessionId, childSessionId: sessionId, mode: 'unknown' } : undefined
         const stop = info && info.stopReason
         if (stop === 'completed') {
           const focusAtEvent = snapshotFocus(sessionId)
           const t = i18n(config)
-          enqueueAfterTitle('task', sessionId, (s) => t.taskDone(s), (s) => t.taskDoneBody(s), focusAtEvent, true)
+          enqueueAfterTitle('task', sessionId, (s) => t.taskDone(s), (s) => t.taskDoneBody(s), focusAtEvent, true, sessionTarget)
         } else if (stop === 'error') {
           const focusAtEvent = snapshotFocus(sessionId)
           const t = i18n(config)
-          enqueueAfterTitle('error', sessionId, (s) => t.error(s), (s) => t.errorBody(s), focusAtEvent)
+          enqueueAfterTitle('error', sessionId, (s) => t.error(s), (s) => t.errorBody(s), focusAtEvent, false, sessionTarget)
         }
       } catch (e) { console.error(e) }
     })

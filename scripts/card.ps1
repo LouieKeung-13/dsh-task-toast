@@ -5,14 +5,12 @@
 param(
   [string]$Title = '',
   [string]$Body = '',
-  [string]$SessionId = '',
   [string]$Locale = 'zh',
   [string]$Position = 'bottom-right',
   [string]$Theme = 'auto',
   [string]$Accent = '#007AFF',
   [int]$Timeout = 10000,
   [int]$Slot = 0,
-  [string]$CallbackUrl = '',
   [string]$Id = '',
   [int]$SelfTest = 0,
   [string]$Snapshot = '',
@@ -88,9 +86,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
-using System.Net;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Windows.Forms;
 
 namespace DshToast
@@ -153,14 +149,12 @@ namespace DshToast
     {
         public string Title = "";
         public string Body = "";
-        public string SessionId = "";
         public string Locale = "zh";
         public string Position = "bottom-right";
         public bool Dark = false;
         public int AccentArgb = unchecked((int)0xFF007AFF);
         public int TimeoutMs = 10000;
         public int Slot = 0;
-        public string CallbackUrl = "";
         public string Id = "";
  // Host Unicode GBK
         public string BtnView = "";
@@ -571,16 +565,15 @@ namespace DshToast
             if (closing) return;
             closing = true;
             try { life.Stop(); } catch { }
-            string url = A.CallbackUrl;
-            if (!string.IsNullOrEmpty(url))
+            // Send only a whitelisted action over this Host-owned child process.
+            // Session ids and other notification data remain in the Host process.
+            try
             {
-                string json = "{\"id\":\"" + Card.Esc(A.Id) + "\",\"action\":\"" + action
-                    + "\",\"sessionId\":\"" + Card.Esc(A.SessionId) + "\",\"slot\":" + A.Slot + "}";
-                System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o)
-                {
-                    Card.Post(url, json);
-                });
+                string json = "{\"type\":\"card-action\",\"action\":\"" + action + "\"}";
+                Console.Out.WriteLine(json);
+                Console.Out.Flush();
             }
+            catch { }
             Close();
         }
 
@@ -619,55 +612,6 @@ namespace DshToast
         }
     }
 
-    public static class Card
-    {
-        public static string Esc(string s)
-        {
-            if (s == null) return "";
-            StringBuilder sb = new StringBuilder();
-            foreach (char ch in s)
-            {
-                switch (ch)
-                {
-                    case '"': sb.Append("\\\""); break;
-                    case '\\': sb.Append("\\\\"); break;
-                    case '\n': sb.Append("\\n"); break;
-                    case '\r': sb.Append("\\r"); break;
-                    case '\t': sb.Append("\\t"); break;
-                    default:
-                        if (ch < ' ') sb.Append(' ');
-                        else sb.Append(ch);
-                        break;
-                }
-            }
-            return sb.ToString();
-        }
-
-        public static void Post(string url, string json)
-        {
-            try
-            {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "POST";
-                req.ContentType = "application/json";
-                req.Headers["X-DSH-Task-Toast"] = "card-action";
-                req.Timeout = 8000;
-                req.ReadWriteTimeout = 8000;
-                req.Proxy = null;
-                byte[] bytes = Encoding.UTF8.GetBytes(json);
-                req.ContentLength = bytes.Length;
-                using (Stream s = req.GetRequestStream())
-                {
-                    s.Write(bytes, 0, bytes.Length);
-                }
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                {
-                    resp.Close();
-                }
-            }
-            catch { }
-        }
-    }
 }
 '@
 
@@ -729,13 +673,11 @@ try { [DshToast.Native]::SetDpiAware() } catch { }
 $a = New-Object DshToast.CardArgs
 $a.Title = $Title
 $a.Body = $Body
-$a.SessionId = $SessionId
 $a.Locale = $Locale
 $a.Position = $Position
 $a.Dark = $dark
 $a.TimeoutMs = $Timeout
 $a.Slot = $Slot
-$a.CallbackUrl = $CallbackUrl
 $a.Id = $Id
 $a.BtnView = $BtnView
 $a.BtnLater = $BtnLater

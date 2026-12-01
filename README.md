@@ -61,6 +61,8 @@ The selected sound cue is remembered in browser storage. Other notification sett
 | **Show result summary** | Uses plain assistant text from the latest answered user turn. Reasoning, tool-call/result content and older turns are excluded. |
 | **Task completion sound** | Off, Soft or Clear. Sounds are synthesized locally. The selected cue is previewed on selection and retried when a task notification arrives; audio policies may prevent Web Audio in a background renderer. |
 
+System notifications and standalone cards are optional alternatives. A category set to System notification does not also launch a card. In-app presentation (optional) affects only categories set to In-app toast. If all you need is a task-completion banner, keep Task completed set to System notification and leave in-app presentation Off. Cards are useful for their View, Later and Dismiss actions.
+
 A system banner contains a short plain-text preview, not the full transcript. The body is capped at 240 characters including the completion text. The plugin does not render HTML or execute result content. OS notification display, sound and retention are controlled by the client and operating system.
 
 When a notification is generated for a conversation that is being viewed while it is still running, it is recorded in history without interrupting the user. Such suppressed notifications are not automatically replayed later.
@@ -73,7 +75,7 @@ On Windows Desktop, clicking a system notification or the View action on a float
 - **View result** — navigate to the source session or expand the in-app toast.
 - **Show result summary** and **Only other sessions** — control preview content and focused-session filtering.
 - **Task completion sound** — Off, Soft or Clear, with Preview and Mute controls.
-- **Notification presentation** — optional floating card or window helper; support and actions vary by platform. This setting is separate from the system notification channel.
+- **In-app presentation (optional)** — a floating card or window helper for in-app categories; it does not add a second alert to the system notification channel.
 - **Appearance and history** — position, theme, language, auto-dismiss and a local notification history. Static Desktop Host history keeps at most 200 entries; dynamic-plugin history is in memory.
 
 ## Troubleshooting
@@ -91,7 +93,11 @@ The Settings render no longer reads a stale update-state object when Card is sel
 
 ### Clicking a system notification does not open the conversation
 
-Keep DSH running in the background. On Windows Desktop the plugin can restore a minimized or tray-hidden main window. Fully quitting DSH is outside this notification callback. Test with a newly generated real task notification.
+Keep DSH running and test a fresh notification created by the current page. Windows Desktop uses DSH’s own activation entry before opening the captured source session. Local subagent notifications also retain the verified direct-parent address, so a child can open before its catalog has been loaded.
+
+Notifications left over from before a restart, page refresh or update are not a navigation acceptance test. Plugin unload closes its owned notifications and disables old callbacks. A notification cannot relaunch a fully exited application and recover its source conversation.
+
+A test sent without a previously selected conversation has no navigation target; the UI explains that limitation. Select an existing conversation before opening Settings to send a navigation test, then check both minimized and tray-hidden states. Automated regressions do not replace clicking a real Windows notification.
 
 ### No notification arrives
 
@@ -105,6 +111,10 @@ Check the category level, the Host status in Settings and the operating-system n
   ```sh
   dsh plugin --profile web remove dsh-task-toast
   ```
+
+## HTTP access control
+
+All HTTP routes use the DSH Connection access check to reject untrusted origins and unauthenticated requests. Requests fail closed if that check is unavailable. Windows card buttons report actions through the Host-owned child process instead of an unauthenticated loopback HTTP callback.
 
 ## Development
 

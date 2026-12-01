@@ -18,11 +18,13 @@ function makeRuntime(isStatic) {
   const ctx = {
     timer: { timeout: () => () => {} },
     webServer: { register: (spec) => routes.set(spec.path, spec) },
+    connection: { requestRejection: () => undefined },
     on(name, handler) {
       if (!events.has(name)) events.set(name, [])
       events.get(name).push(handler)
     },
     get(name) {
+      if (name === 'connection') return ctx.connection
       if (name === 'sessionQuery') {
         return {
           readTitle() {

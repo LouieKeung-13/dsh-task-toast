@@ -14,11 +14,11 @@ process.env.DSH_NODE_EXECUTABLE = process.execPath // spawn is mocked; no real D
 process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), 'dsh-tt-navigation-'))
 const launches = []
 childProcess.spawn = (file, args) => {
-  launches.push({ file, args })
   const child = new EventEmitter()
   child.stdout = new EventEmitter()
   child.stderr = new EventEmitter()
-  child.kill = () => true
+  child.kill = () => { child.killed = true; return true }
+  launches.push({ file, args, child })
   queueMicrotask(() => {
     if (file === 'powershell') child.stdout.emit('data', '{"stage":"shown"}\n')
     else child.emit('exit', 0)
@@ -31,7 +31,8 @@ const disposers = []
 const ctx = {
   timer: { timeout: () => () => {} },
   webServer: { register: (spec) => routes.set(spec.path, spec), port: 1234 },
-  on() {}, get() {},
+  connection: { requestRejection: () => undefined },
+  on() {}, get(name) { return name === 'connection' ? ctx.connection : undefined },
   effect(fn) { const stop = fn(); if (typeof stop === 'function') disposers.push(stop) },
 }
 const headers = { host: '127.0.0.1:1234', 'content-type': 'application/json', 'x-dsh-task-toast': 'activate' }
@@ -68,27 +69,32 @@ try {
   assert.equal(accepted.value.ok, true, 'Desktop-proxied loopback request without Origin must activate')
   assert.equal(launches.at(-1).file, process.env.DSH_NODE_EXECUTABLE)
   assert.deepEqual(launches.at(-1).args, ['dsh://open'])
-  const beforeInvalid = launches.length
-  const invalid = await call('card-action', { id: 'unknown', action: 'view', sessionId: 'forged-session' }, { 'x-dsh-task-toast': 'card-action' })
-  assert.equal(invalid.code, 404)
-  assert.equal(launches.length, beforeInvalid)
+  const deprecated = await call('card-action', { id: 'forged', action: 'view' }, { 'x-dsh-task-toast': 'card-action' })
+  assert.equal(deprecated.code, 410, 'native card HTTP callbacks are retired after admission')
   await call('config', { config: { topmost: { mode: 'card' }, categories: { task: 'app', error: 'off' } } })
   const test = await call('test', { sessionId: 'card-target' })
   assert.equal(test.value.carded, true)
   const card = launches.find((entry) => entry.file === 'powershell')
-  const id = card.args[card.args.indexOf('-Id') + 1]
+  assert.ok(card, 'the native card child was started')
+  assert.equal(card.args.includes('-SessionId'), false, 'session targets remain in the Host process')
+  assert.equal(card.args.includes('-CallbackUrl'), false, 'native cards receive no loopback HTTP callback')
   const poll = response()
   const waiting = routes.get('/dsh-task-toast/poll').handler(request('GET', '/dsh-task-toast/poll?since=1'), poll)
-  const viewed = await call('card-action', { id, action: 'view', sessionId: 'forged-session' }, { 'x-dsh-task-toast': 'card-action' })
-  assert.equal(viewed.value.sessionId, 'card-target', 'only the stored card target is accepted')
-  assert.equal(viewed.value.activation.ok, true)
-  const result = await poll.completion
+  let pollResolved = false
+  const pollCompletion = poll.completion.then((value) => { pollResolved = true; return value })
+  card.child.stdout.emit('data', '{"type":"card-action","action":')
+  await Promise.resolve()
+  assert.equal(pollResolved, false, 'a partial JSON line must not trigger a card action')
+  card.child.stdout.emit('data', '"spoof","sessionId":"forged-session"}\n{"type":"card-action","action":"view","sessionId":"forged-session"}\n{"type":"card-action","action":"later"}\n')
+  const result = await pollCompletion
   await waiting
   assert.ok(Array.isArray(result.items), 'waiting Client requires an array, not a single item')
   assert.equal(result.items[0].kind, 'card-view')
   assert.equal(result.items[0].sessionId, 'card-target')
   assert.equal(result.items[0].activation.ok, true)
-  console.log('PASS Host navigation: actual Desktop proxy shape, cross-origin rejection, valid card target, waiter array and native activation')
+  for (const stop of disposers) stop()
+  assert.equal(card.child.killed, true, 'disposing Host must also close a card after its shown event')
+  console.log('PASS Host navigation: DSH route admission, deprecated callback rejection, split/chained pipe actions, trusted target and card cleanup')
 } finally {
   for (const stop of disposers) stop()
   childProcess.spawn = originalSpawn

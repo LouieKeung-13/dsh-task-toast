@@ -78,7 +78,7 @@ function makeCtx() {
       register(spec) { routes[spec.path] = spec },
     },
     on(name, fn) { (events[name] = events[name] || []).push(fn) },
-    get() { return undefined },
+    get(name) { return name === 'connection' ? { requestRejection: () => undefined } : undefined },
     effect(fn) {
       const d = fn()
       if (typeof d === 'function') disposers.push(d)
@@ -201,13 +201,13 @@ await ctx.routes['/dsh-task-toast/card'].handler(reqC, resC)
 assert.equal(JSON.parse(resC._r.body).ok, true)
 console.log('✓ /card close-all 可用（未弹出任何窗口）')
 
-// /card-action 走 ignore 分支：不跳转、不排定重提醒
+// Deprecated native callbacks are retired; the route requires authentication and does not parse a body.
 const reqA = makeReq('POST', '/dsh-task-toast/card-action', JSON.stringify({ id: '999', action: 'ignore' }))
 const resA = makeRes()
 await ctx.routes['/dsh-task-toast/card-action'].handler(reqA, resA)
-assert.equal(resA._r.code, 403)
-assert.equal(JSON.parse(resA._r.body).ok, false)
-console.log('✓ /card-action 拒绝缺少专用标记的请求')
+assert.equal(resA._r.code, 410)
+assert.equal(JSON.parse(resA._r.body).error, 'deprecated-action-channel')
+console.log('✓ /card-action is authenticated and deprecated')
 
 // 卡片模式下 /test 会真的 spawn 窗口 —— 这里 mode=off，只校验返回值语义
 const rt = await callRoute(ctx.routes, '/dsh-task-toast/test', 'POST')

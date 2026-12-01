@@ -66,7 +66,7 @@ const ctx = {
   timer: { timeout: () => ({ dispose() {} }) },
   webServer: { register: (spec) => routes.set(spec.path, spec) },
   on: (event, handler) => onHandlers.set(event, handler),
-  get: () => undefined, // sessionQuery / jobs 均不存在 → 标题走默认文案
+  get: (name) => name === 'connection' ? { requestRejection: () => undefined } : undefined, // sessionQuery / jobs 均不存在 → 标题走默认文案
   effect: (fn) => { try { return fn() } catch (e) { /* ignore */ } },
 }
 

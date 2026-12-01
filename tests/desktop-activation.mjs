@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { activateDesktopWindow, isDesktopActivationRequest, isCardActionRequest } from '../src/desktop-activation.js'
+import { activateDesktopWindow, isDesktopActivationRequest } from '../src/desktop-activation.js'
 
 const env = { DSH_PROFILE: 'desktop', DSH_NODE_EXECUTABLE: 'C:/DSH/DeepSeek Harness.exe', ELECTRON_RUN_AS_NODE: '1', KEEP_ME: 'yes' }
 let launches = 0
@@ -55,8 +55,6 @@ for (const invalid of [{}, { ...headers }, { ...headers, origin: 'https://exampl
 // The Desktop proxy strips both Origin and Sec-Fetch-Site after checking them.
 for (const remoteAddress of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
   assert.equal(isDesktopActivationRequest({ headers, socket: { remoteAddress } }), true)
-  assert.equal(isCardActionRequest({ headers: { ...headers, 'x-dsh-task-toast': 'card-action' }, socket: { remoteAddress } }), true)
 }
 assert.equal(isDesktopActivationRequest({ headers, socket: { remoteAddress: '192.0.2.2' } }), false)
-assert.equal(isCardActionRequest({ headers: { ...headers, 'x-dsh-task-toast': 'card-action', origin: 'https://example.com' }, socket: { remoteAddress: '127.0.0.1' } }), false)
 console.log('PASS Desktop activation: fixed executable, Desktop-only, failure/timeout handling, actual proxy headers and origin restrictions')

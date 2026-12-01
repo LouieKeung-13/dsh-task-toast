@@ -16,6 +16,7 @@ function makeRuntime(isStatic) {
   const sessionsById = new Map()
   const surfaceById = new Map()
   const metrics = { sessionGet: 0, deriveMessages: 0, readSurface: 0, readSurfaceArgCounts: [] }
+  const connection = { requestRejection: () => undefined }
   const ctx = {
     timer: { timeout: () => () => {} },
     webServer: { register: (spec) => routes.set(spec.path, spec) },
@@ -24,6 +25,7 @@ function makeRuntime(isStatic) {
       events.get(name).push(handler)
     },
     get(name) {
+      if (name === 'connection') return connection
       if (name === 'sessions') return {
         get(id) {
           metrics.sessionGet += 1
@@ -339,6 +341,7 @@ async function verify(label, isStatic, staticPlugin, createDynamic) {
     const noSessionPoll = await runtime.call(isStatic ? 'poll' : 'tt/poll', 'GET', undefined, testPoll.seq)
     const noSessionItem = noSessionPoll.items.find((item) => item.category === 'test')
     assert.equal(noSessionItem.sessionId, null, label + ': /test without sessionId keeps null sessionId')
+    assert.match(noSessionItem.body, /没有来源会话/, label + ': display-only test explains why it cannot navigate')
     assert.equal(runtime.metrics.sessionGet + runtime.metrics.deriveMessages + runtime.metrics.readSurface, beforeTestReads, label + ': summary remains unread for /test')
 
     const oversizedResponse = await runtime.call(isStatic ? 'test' : 'tt/test', 'POST', { sessionId: 'x'.repeat(201) })

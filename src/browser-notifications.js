@@ -137,31 +137,34 @@ export async function requestSystemNotificationPermission(NotificationApi = glob
 }
 
 // The Session controller owns data; uiWorkspace owns the visible conversation.
-export async function openNotificationSession(sessionId, uiWorkspace, legacySessions) {
+export async function openNotificationSession(target, uiWorkspace, legacySessions) {
+  const sessionId = typeof target === 'string' ? target : target?.childSessionId
   if (!sessionId) return false
   try {
     if (typeof uiWorkspace?.openSession === 'function') {
-      const result = await uiWorkspace.openSession(sessionId)
+      const result = await uiWorkspace.openSession(target)
       if (result === false) return false
       if (typeof uiWorkspace.selection?.getSnapshot === 'function') return uiWorkspace.selection.getSnapshot()?.sessionId === sessionId
       return true
     }
-    if (typeof legacySessions?.open === 'function') return await legacySessions.open(sessionId) !== false
+    if (typeof target === 'string' && typeof legacySessions?.open === 'function') return await legacySessions.open(target) !== false
   } catch { /* Report failure to the caller rather than pretending navigation succeeded. */ }
   return false
 }
 
 // Keep each click's target across asynchronous window activation. A slower, older
 // activation must never navigate away from a notification clicked more recently.
-export function createNotificationSessionOpener(uiWorkspace, legacySessions, activateWindow = async () => ({ ok: true })) {
+export function createNotificationSessionOpener(uiWorkspace, legacySessions, activateWindow = async () => ({ ok: true }), isActive = () => true) {
   let latestRequest = 0
   return async (sessionId, { restoreWindow = true } = {}) => {
+    if (!isActive()) return false
     const request = ++latestRequest
     let activated = true
     if (restoreWindow) {
       try { activated = (await activateWindow())?.ok !== false }
       catch { activated = false }
     }
+    if (!isActive()) return false
     if (request !== latestRequest) return true
     const opened = await openNotificationSession(sessionId, uiWorkspace, legacySessions)
     return activated && opened
@@ -197,7 +200,29 @@ export function systemNotificationExcerpt(item, showSummary = true) {
 
 const retainedSystemNotifications = new Set()
 
-export function deliverSystemNotification(item, { onOpen, onFallback, onStatus, onNavigationFailure, showSummary = true, silent = true, NotificationApi = globalThis.Notification }) {
+// Each mounted Client owns its callbacks. Retire its OS banners on unload so an
+// old notification cannot call services belonging to an unloaded plugin instance.
+export function createSystemNotificationDelivery() {
+  const notifications = new Set()
+  let active = true
+  return {
+    deliver(item, options) {
+      if (!active) return
+      return deliverSystemNotification(item, { ...options, isActive: () => active, retainedNotifications: notifications })
+    },
+    dispose() {
+      active = false
+      for (const notification of notifications) {
+        notification.onclick = notification.onerror = notification.onshow = notification.onclose = null
+        try { notification.close() } catch { /* The OS may have removed it already. */ }
+      }
+      notifications.clear()
+    },
+  }
+}
+
+export function deliverSystemNotification(item, { onOpen, onFallback, onStatus, onNavigationFailure, showSummary = true, silent = true, NotificationApi = globalThis.Notification, isActive = () => true, retainedNotifications = retainedSystemNotifications }) {
+  if (!isActive()) return
   const permission = systemNotificationPermission(NotificationApi)
   if (permission !== 'granted') {
     onStatus(permission)
@@ -217,27 +242,40 @@ export function deliverSystemNotification(item, { onOpen, onFallback, onStatus, 
     const options = { body: systemNotificationExcerpt(item, showSummary), tag, renotify: false }
     if (isTaskSoundItem(item)) options.silent = !!silent
     const notification = new NotificationApi(item.title || 'DSH', options)
-    retainedSystemNotifications.add(notification)
-    if (retainedSystemNotifications.size > 200) retainedSystemNotifications.delete(retainedSystemNotifications.values().next().value)
-    notification.onshow = () => { settled = true }
-    notification.onerror = () => { retainedSystemNotifications.delete(notification); fail() }
+    retainedNotifications.add(notification)
+    if (retainedNotifications.size > 200) {
+      const oldest = retainedNotifications.values().next().value
+      retainedNotifications.delete(oldest)
+      try { oldest.close() } catch { /* Bound retained OS resources as well as JS references. */ }
+    }
+    // Keep the object retained after a banner times out: the OS may still
+    // expose it in its notification center. Click, failure or unload releases it.
+    notification.onshow = () => { if (isActive()) settled = true }
+    notification.onerror = () => { retainedNotifications.delete(notification); if (isActive()) fail() }
     notification.onclick = async () => {
+      if (!isActive()) return
       settled = true
       try { globalThis.window?.focus?.() } catch { /* The host may deny programmatic focus. */ }
       try {
-        if (item.sessionId && await onOpen(item.sessionId) === false) {
+        const target = item.sessionTarget || item.sessionId
+        if (!target) {
+          onStatus('no-session')
+        } else if (await onOpen(target) === false && isActive()) {
           onStatus('navigation-failed')
           onNavigationFailure?.()
         }
       } catch {
-        onStatus('navigation-failed')
-        onNavigationFailure?.()
+        if (isActive()) {
+          onStatus('navigation-failed')
+          onNavigationFailure?.()
+        }
       } finally {
-        retainedSystemNotifications.delete(notification)
-        notification.close()
+        retainedNotifications.delete(notification)
+        try { notification.close() } catch { /* The OS may have removed it already. */ }
       }
     }
     onStatus('submitted')
+    return notification
   } catch {
     fail()
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createNotificationSessionOpener, createForegroundReporter, openNotificationSession, watchNotificationSelection, systemNotificationExcerpt, deliverSystemNotification, requestSystemNotificationPermission, systemNotificationPermission } from '../src/browser-notifications.js'
+import { createSystemNotificationDelivery, createNotificationSessionOpener, createForegroundReporter, openNotificationSession, watchNotificationSelection, systemNotificationExcerpt, deliverSystemNotification, requestSystemNotificationPermission, systemNotificationPermission } from '../src/browser-notifications.js'
 
 const item = { seq: 20, replaceSeq: 12, category: 'task', title: 'Task completed', body: 'Done', sessionId: 'workspace-session' }
 const statuses = []
@@ -170,4 +170,69 @@ assert.equal(await failedActivationOpen('fallback-target'), false)
 assert.equal(openedAfterActivation.at(-1), 'fallback-target', 'retain navigation even when native activation fails, but report failure')
 assert.equal(await orderedOpen('already-restored-card', { restoreWindow: false }), true)
 assert.equal(pendingActivations.length, 2, 'Host-activated cards must not activate twice')
+// A cold child has no catalog entry. Only its durable direct-parent address
+// is sufficient for the installed Session Controller's resolveTarget contract.
+const childTarget = { parentSessionId: 'known-parent', childSessionId: 'cold-child', mode: 'unknown' }
+let selectedChild
+const coldWorkspace = {
+  openSession(target) {
+    if (typeof target === 'string') throw Error('unknown session: ' + target)
+    assert.deepEqual(target, childTarget)
+    selectedChild = target.childSessionId
+  },
+  selection: { getSnapshot: () => ({ sessionId: selectedChild }) },
+}
+assert.equal(await openNotificationSession('cold-child', coldWorkspace, {}), false)
+assert.equal(await openNotificationSession(childTarget, coldWorkspace, {}), true)
+deliverSystemNotification({ ...item, sessionId: 'cold-child', sessionTarget: childTarget }, {
+  NotificationApi: NotificationMock,
+  onOpen: (target) => openNotificationSession(target, coldWorkspace, {}),
+  onFallback() { assert.fail('unexpected fallback') }, onStatus() {},
+  onNavigationFailure() { assert.fail('durable child address must open without a loaded catalog') },
+})
+await banner.onclick()
+assert.equal(selectedChild, 'cold-child')
+
+const noTargetStatuses = []
+deliverSystemNotification({ ...item, sessionId: null }, {
+  NotificationApi: NotificationMock,
+  onOpen() { assert.fail('a display-only test must not choose an arbitrary conversation') },
+  onFallback() {}, onStatus: (value) => noTargetStatuses.push(value),
+})
+await banner.onclick()
+assert.equal(noTargetStatuses.at(-1), 'no-session', 'a test without a source must explain why it cannot navigate')
+
+const delivery = createSystemNotificationDelivery()
+let staleOpens = 0
+let staleStatuses = 0
+delivery.deliver(item, {
+  NotificationApi: NotificationMock,
+  onOpen() { staleOpens++ }, onFallback() { assert.fail('disposed instance must not render') },
+  onStatus() { staleStatuses++ },
+})
+const retiredBanner = banner
+const retiredClick = banner.onclick
+const retiredError = banner.onerror
+const statusBeforeDispose = staleStatuses
+delivery.dispose()
+assert.ok(retiredBanner.closed)
+assert.equal(retiredBanner.onclick, null)
+await retiredClick()
+retiredError()
+assert.equal(staleOpens, 0, 'even a queued old callback must not open a session after unload')
+assert.equal(staleStatuses, statusBeforeDispose)
+delivery.deliver(item, { NotificationApi: NotificationMock })
+assert.equal(banner, retiredBanner, 'disposed delivery cannot create new banners')
+
+let alive = true
+let finishActivation
+let lateOpen = false
+const retiringOpener = createNotificationSessionOpener({ openSession() { lateOpen = true } }, {},
+  () => new Promise((resolve) => { finishActivation = resolve }), () => alive)
+const inFlightClick = retiringOpener('late-target')
+alive = false
+finishActivation({ ok: true })
+assert.equal(await inFlightClick, false)
+assert.equal(lateOpen, false, 'disposing during native activation must prevent a late selection change')
+console.log('PASS notification navigation: cold child address, no-source feedback, owned banner cleanup and in-flight disposal')
 console.log('✓ Browser notification permission, fallback, activation and foreground lifecycle')

@@ -62,7 +62,7 @@ async function makeHostRuntime() {
     routes.set(spec.path, spec)
     return () => routes.delete(spec.path)
   }
-  const services = { timer, webServer: { register }, sessionQuery: { readTitle() { const read = deferred(); pendingReads.push(read); return read.promise } } }
+  const services = { timer, webServer: { register }, connection: { requestRejection: () => undefined }, sessionQuery: { readTitle() { const read = deferred(); pendingReads.push(read); return read.promise } } }
   if (Context) for (const [key, value] of Object.entries(services)) runtimeRoot.provide(key, value)
   const mount = async () => {
     if (Context) {

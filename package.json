@@ -1,6 +1,6 @@
 {
   "name": "dsh-task-toast",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "DSH task notifications with result previews, source-session navigation, optional sounds, and dshmarket-managed updates.",
   "type": "module",
   "main": "lib/index.js",
@@ -37,7 +37,7 @@
     "build:static": "node scripts/build-static.mjs",
     "build": "node scripts/build-dynamic.mjs && node scripts/build-static.mjs",
     "check": "node scripts/build-dynamic.mjs && node scripts/build-static.mjs",
-    "test": "node scripts/build-dynamic.mjs && node scripts/build-static.mjs && node tests/smoke-update.mjs && node tests/focus-suppression.mjs && node tests/notification-content.mjs && node tests/browser-notifications.mjs && node tests/desktop-activation.mjs && node tests/desktop-navigation.mjs && node tests/sound-cues.mjs && node tests/hot-reload.mjs && node tests/product-integrity.mjs"
+    "test": "node scripts/build-dynamic.mjs && node scripts/build-static.mjs && node tests/smoke-update.mjs && node tests/focus-suppression.mjs && node tests/notification-content.mjs && node tests/browser-notifications.mjs && node tests/desktop-activation.mjs && node tests/desktop-navigation.mjs && node tests/http-access.mjs && node tests/subagent-targets.mjs && node tests/sound-cues.mjs && node tests/hot-reload.mjs && node tests/product-integrity.mjs"
   },
   "keywords": [
     "dsh",

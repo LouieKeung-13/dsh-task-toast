@@ -70,7 +70,8 @@ function ui(locale) {
     systemUnsupported: '当前环境使用应用内提示。',
     systemFailed: '系统通知调用失败，已切换为应用内提示。',
     systemSubmitted: '已提交系统通知，请确认设备上出现横幅。',
-    navigationFailed: '会话未能打开，请从通知历史重试。',
+    navigationFailed: '未能打开来源会话。请点击「查看结果」重试，或从会话列表打开。',
+    navigationNoSession: '这条测试通知没有来源会话。请先打开一个会话，再进入设置发送测试通知。',
     viewResult: '查看结果',
     later: '稍后',
     dismiss: '忽略',
@@ -85,11 +86,11 @@ function ui(locale) {
     openPlugins: '打开插件页',
     pluginsUnavailable: '请从侧边栏打开「插件 → 插件市场 → 已安装」。',
     // ---- 置顶 / 独立卡片 ----
-    topmost: '通知呈现方式',
+    topmost: '应用内提示呈现方式（可选）',
     modeCard: '独立置顶小卡片',
     modeWindow: '提升 dsh 窗口',
     modeOff: '关闭（仅应用内）',
-    topmostHint: '此项控制应用内级别的通知。「独立小卡片」会创建一个脱离 dsh 的浮窗；「提升 dsh 窗口」会把整个 dsh 窗口顶到最前面（仅 Windows 桌面端）。分类选择「系统通知」时会使用操作系统的通知横幅。',
+    topmostHint: '只影响选择了「应用内提示」的通知。系统通知使用操作系统横幅，不会同时弹出独立卡片。独立卡片提供查看、稍后、忽略；不需要这些操作时保持关闭即可。',
     topmostDuration: '卡片停留（秒，0 = 跟随浮层）',
     topmostDurationHint: '只作用于独立卡片 / 窗口置顶的时长，与「应用内浮层自动消失」是两条独立计时，不冲突。鼠标停在卡片上时会暂停倒计时。',
     topmostTest: '测试置顶',
@@ -141,7 +142,8 @@ function ui(locale) {
     systemUnsupported: 'This environment uses in-app notifications.',
     systemFailed: 'System notification failed. DSH used an in-app toast.',
     systemSubmitted: 'Submitted to the system. Check this device for a banner.',
-    navigationFailed: 'The conversation could not open. Retry from notification history.',
+    navigationFailed: 'The source conversation could not open. Retry View result or open it from the conversation list.',
+    navigationNoSession: 'This test has no source conversation. Open a conversation before sending a test from Settings.',
     viewResult: 'View result',
     later: 'Later',
     dismiss: 'Dismiss',
@@ -156,11 +158,11 @@ function ui(locale) {
     openPlugins: 'Open Plugins',
     pluginsUnavailable: 'Open Plugins → Plugin Market → Installed from the sidebar.',
     // ---- Topmost / standalone card ----
-    topmost: 'Notification surface',
+    topmost: 'In-app presentation (optional)',
     modeCard: 'Standalone floating card',
     modeWindow: 'Raise the dsh window',
     modeOff: 'Off (in-app only)',
-    topmostHint: 'This controls app-level notifications. “Standalone card” creates a window detached from dsh; “Raise the dsh window” brings the whole dsh window to the front (Windows desktop only). Categories set to “System notification” use the operating system notification banner instead.',
+    topmostHint: 'Only affects categories set to In-app toast. System notifications use OS banners and do not also show a standalone card. Cards add View, Later and Dismiss actions; leave this Off if you only need system notifications.',
     topmostDuration: 'Card lifetime (seconds, 0 = follow overlay)',
     topmostDurationHint: 'Only controls the standalone card / topmost window. It is a separate timer from “auto-dismiss” — no conflict. The countdown pauses while the cursor rests on the card.',
     topmostTest: 'Test topmost',
@@ -382,6 +384,7 @@ const apply = async (ctx) => {
   }
   const snoozeTimers = new Map()
   const taskSound = createTaskSoundPlayer()
+  const systemNotifications = createSystemNotificationDelivery()
 
   const timer = ctx.get('timer')
   const sessions = ctx.get('sessions')
@@ -393,7 +396,7 @@ const apply = async (ctx) => {
     // request native restoration of a minimized or tray-hidden application.
     return globalThis.dshDesktop?.protocolVersion === 1 && globalThis.location?.protocol === 'dsh-app:'
       ? api.activate() : Promise.resolve({ ok: true })
-  })
+  }, () => !state.disposed)
 
   async function openSession(id, options) {
     const opened = await openNotification(id, options)
@@ -432,7 +435,9 @@ const apply = async (ctx) => {
       title: item.title,
       body: item.body,
       sessionId: item.sessionId,
+      sessionTarget: item.sessionTarget,
       expanded: !!item.expanded,
+      navigationFailed: !!item.navigationFailed,
       groupCount: item.groupCount || 1,
       lifetime: typeof lifetime === 'number' ? lifetime : (state.config.autoDismissMs || 0),
     }
@@ -481,7 +486,7 @@ const apply = async (ctx) => {
     if (!item || state.disposed) return
     // 独立卡片回跳不发提示音，页面只负责消费会话导航。
     if (item.kind === 'card-view') {
-      if (item.sessionId) openSession(item.sessionId, { restoreWindow: item.activation?.ok === false })
+      if (item.sessionId) openSession(item.sessionTarget || item.sessionId, { restoreWindow: item.activation?.ok === false })
       return
     }
     if (item.silent) return
@@ -502,12 +507,12 @@ const apply = async (ctx) => {
       emitter.emit()
     }
     if (usesSystemNotification) {
-      deliverSystemNotification(item, {
+      systemNotifications.deliver(item, {
         onOpen: openSession,
         showSummary: state.config.showSummary,
         // Fall back to the OS sound only when the custom Web Audio cue did not play.
         silent: !soundRequested || soundPlayed,
-        onNavigationFailure: () => { if (!state.disposed) addToast({ ...item, expanded: true }, 0) },
+        onNavigationFailure: () => { if (!state.disposed) addToast({ ...item, expanded: true, navigationFailed: true }, 0) },
         onFallback: () => { if (!state.disposed) addToast(item, lifetime) },
         onStatus: (status) => { state.systemStatus = status; emitter.emit() },
       })
@@ -564,6 +569,7 @@ const apply = async (ctx) => {
     win?.addEventListener('keydown', unlockSound, true)
     return () => {
       state.disposed = true
+      systemNotifications.dispose()
       win?.removeEventListener('pointerdown', unlockSound, true)
       win?.removeEventListener('keydown', unlockSound, true)
       taskSound.dispose()
@@ -627,16 +633,16 @@ const apply = async (ctx) => {
     function toggleHistory() { const next = !histOpen; setHistOpen(next); if (next) loadHistory() }
     function clearHistory() { api.historyClear().then(() => setHistory([])).catch(() => {}) }
     function replayHist(h) {
-      addToast({ seq: state.seqLocal--, category: h.category, sessionId: h.sessionId, title: h.title, body: h.body, groupCount: 1 }, 10000)
+      addToast({ seq: state.seqLocal--, category: h.category, sessionId: h.sessionId, sessionTarget: h.sessionTarget, title: h.title, body: h.body, groupCount: 1 }, 10000)
     }
     async function doView(toast) {
       if (toast.category === 'update') { openPluginUpdates(cfg.locale); dismissToast(toast.id); return }
       const canNav = cfg.viewBehavior === 'navigate' && !!toast.sessionId
       if (canNav) {
-        if (await openSession(toast.sessionId)) dismissToast(toast.id)
+        if (await openSession(toast.sessionTarget || toast.sessionId)) dismissToast(toast.id)
         else {
           const failed = state.toasts.find((entry) => entry.id === toast.id)
-          if (failed) { failed.expanded = true; emitter.emit() }
+          if (failed) { failed.expanded = true; failed.navigationFailed = true; emitter.emit() }
         }
       }
       else {
@@ -685,6 +691,7 @@ const apply = async (ctx) => {
           toast.groupCount > 1 ? React.createElement('span', { key: 'g', className: 'dsh-tt-group-badge' }, '×' + toast.groupCount) : null
         ),
         (cfg.showSummary || toast.category === 'test') ? React.createElement('div', { key: 'body', className: bodyClass }, toast.body || '') : null,
+        toast.navigationFailed ? React.createElement('div', { key: 'navigation-error', role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary, #c62828)', fontSize: '12px', overflowWrap: 'anywhere' } }, t.navigationFailed + (toast.sessionId ? ' · ' + toast.sessionId : '')) : null,
         toast.expanded ? React.createElement('button', {
           key: 'copy', className: 'dsh-tt-btn dsh-tt-btn--primary', style: { flex: 'none', marginTop: '2px' },
           onClick: (e) => { e.stopPropagation(); try { if (navigator && navigator.clipboard) navigator.clipboard.writeText(toast.body || '') } catch (err) { /* ignore */ } },
@@ -725,7 +732,7 @@ const apply = async (ctx) => {
             React.createElement('div', { key: 'b', className: 'dsh-tt-hist-body' }, (h.body || '').slice(0, 80)),
             React.createElement('div', { key: 'm', className: 'dsh-tt-hist-meta' },
               React.createElement('span', null, timeAgo(h.ts)),
-              h.sessionId ? React.createElement('button', { key: 'v', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => openSession(h.sessionId) }, t.viewResult) : null,
+              h.sessionId ? React.createElement('button', { key: 'v', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => openSession(h.sessionTarget || h.sessionId) }, t.viewResult) : null,
               React.createElement('button', { key: 'r', className: 'dsh-tt-btn', style: { flex: 'none', fontSize: '11px', padding: '2px 8px' }, onClick: () => replayHist(h) }, t.replay)
             )
           ))
@@ -745,7 +752,7 @@ const apply = async (ctx) => {
     const t = ui(cfg.locale)
     const [permission, setPermission] = React.useState(systemNotificationPermission)
     const [, rerenderSystem] = React.useState(0)
-    const messageKeys = { granted: 'systemGranted', default: 'systemDefault', denied: 'systemDenied', unsupported: 'systemUnsupported', failed: 'systemFailed', submitted: 'systemSubmitted', 'navigation-failed': 'navigationFailed', 'sound-unavailable': 'soundUnavailable' }
+    const messageKeys = { granted: 'systemGranted', default: 'systemDefault', denied: 'systemDenied', unsupported: 'systemUnsupported', failed: 'systemFailed', submitted: 'systemSubmitted', 'navigation-failed': 'navigationFailed', 'no-session': 'navigationNoSession', 'sound-unavailable': 'soundUnavailable' }
     const refreshPermission = () => setPermission(systemNotificationPermission())
     React.useEffect(() => {
       const unsubscribe = emitter.subscribe(() => { refreshPermission(); rerenderSystem((n) => n + 1) })
@@ -886,7 +893,8 @@ const apply = async (ctx) => {
 
     // 测试通知：先尝试 Host 真实链路；若 Host 不可达，则本地兜底弹窗并提示原因。
     function sendTest() {
-      api.test(uiWorkspace?.selection?.getSnapshot()?.sessionId || null).catch((err) => {
+      const sessionId = uiWorkspace?.selection?.getSnapshot()?.sessionId || null
+      api.test(sessionId).catch((err) => {
         const msg = (err && err.message) ? err.message : String(err)
         state.hostError = msg
         state.hostStatus = 'error'
@@ -927,7 +935,10 @@ const apply = async (ctx) => {
       ),
       selectRow(t.position, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.position, onChange: (e) => update({ position: e.target.value }) }, posOpts)),
 
-      // ---------- 通知呈现方式：独立卡片 / 抬 dsh 窗口 / 关闭 ----------
+      selectRow(t.taskLevel, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.categories.task, onChange: (e) => update({ category: 'task', level: e.target.value }) }, levelOpts)),
+      selectRow(t.errorLevel, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.categories.error, onChange: (e) => update({ category: 'error', level: e.target.value }) }, levelOpts)),
+
+      // ---------- 应用内提示的可选呈现方式 ----------
       selectRow(t.topmost, null, React.createElement('select', {
         className: 'dsh-tt-select',
         value: (cfg.topmost && cfg.topmost.mode) || 'card',
@@ -948,8 +959,6 @@ const apply = async (ctx) => {
         : null,
 
       selectRow(t.viewBehavior, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.viewBehavior, onChange: (e) => update({ viewBehavior: e.target.value }) }, vbOpts)),
-      selectRow(t.taskLevel, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.categories.task, onChange: (e) => update({ category: 'task', level: e.target.value }) }, levelOpts)),
-      selectRow(t.errorLevel, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.categories.error, onChange: (e) => update({ category: 'error', level: e.target.value }) }, levelOpts)),
       Object.values(cfg.categories).includes('system') ? permissionRow : null,
       soundRow,
       selectRow(t.preset, t.presetHint, React.createElement('select', { className: 'dsh-tt-select', value: matchPreset(cfg.categories) || '', onChange: (e) => { if (e.target.value) update({ preset: e.target.value }) } }, [React.createElement('option', { key: '', value: '' }, cfg.locale === 'en' ? '— custom —' : '— 自定义 —')].concat(presetOpts))),
