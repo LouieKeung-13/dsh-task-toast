@@ -8,7 +8,7 @@
 // ctx / React / host 等宿主符号）。
 
 /** 插件版本（与 package.json 保持同步；Host 侧会优先读真实 package.json）。 */
-const VERSION = '1.0.4'
+const VERSION = '1.0.5'
 
 /** 上游仓库 owner/repo —— 更新检查与更新命令都基于它。 */
 const REPO = 'LouieKeung-13/dsh-task-toast'
@@ -16,7 +16,7 @@ const REPO = 'LouieKeung-13/dsh-task-toast'
 /** dsh 安装源（更新命令用）。 */
 const INSTALL_SOURCE = 'github:' + REPO
 
-/** 浮层弹出位置（四角可选）。 */
+/** 备用浮层弹出位置（四角可选；只在系统通知不可用时出现）。 */
 const POSITIONS = [
   { id: 'top-left', zh: '左上角', en: 'Top-left' },
   { id: 'top-right', zh: '右上角', en: 'Top-right' },
@@ -47,26 +47,20 @@ const THEMES = [
 ]
 const THEME_IDS = THEMES.map((t) => t.id)
 
-/** 置顶/卡片落地方式。 */
-const TOPMOST_MODES = [
-  { id: 'card', zh: '独立置顶小卡片', en: 'Standalone floating card' },
-  { id: 'window', zh: '提升 dsh 窗口', en: 'Raise the dsh window' },
-  { id: 'off', zh: '关闭（仅应用内）', en: 'Off (in-app only)' },
-]
-const TOPMOST_MODE_IDS = TOPMOST_MODES.map((m) => m.id)
-
 /** 通知分类：task = 任务完成；error = 错误失败；update = 插件自身有新版本。 */
 const CATEGORIES = [
   { id: 'task', zh: '任务完成', en: 'Task completed', def: 'system' },
   { id: 'error', zh: '错误失败', en: 'Error', def: 'off' },
-  { id: 'update', zh: '插件更新', en: 'Plugin update', def: 'app' },
+  { id: 'update', zh: '插件更新', en: 'Plugin update', def: 'off' },
 ]
 const CATEGORY_KEYS = CATEGORIES.map((c) => c.id)
 
-/** 通知级别：off 关闭 / app 应用内提示 / system 操作系统通知。 */
+/**
+ * 通知级别：off 关闭 / system 操作系统通知。
+ * 系统通知不可用（未授权、被拒绝或发送失败）时，Client 自动改用 DSH 窗口内的备用提示。
+ */
 const LEVELS = [
   { id: 'off', zh: '关闭', en: 'Off' },
-  { id: 'app', zh: '应用内提示', en: 'In-app toast' },
   { id: 'system', zh: '系统通知', en: 'System notification' },
 ]
 const LEVEL_IDS = LEVELS.map((l) => l.id)
@@ -89,19 +83,18 @@ const PRESET_IDS = PRESETS.map((p) => p.id)
 
 /**
  * 按预设 id 计算分类级别映射（仅覆盖已知分类，不影响其它字段）。
- * - important：任务完成 = 系统通知，错误失败 = 应用内提示，插件更新 = 关闭
- * - all：全部开启；任务完成走系统通知，其它类别走应用内提示
+ * - important：任务完成、错误失败 = 系统通知，插件更新 = 关闭
+ * - all：全部走系统通知
  * - off：全部关闭
  */
 function applyPreset(id) {
   if (id === 'all') {
-    return { task: 'system', error: 'app', update: 'app' }
+    return { task: 'system', error: 'system', update: 'system' }
   }
   if (id === 'off') {
     return { task: 'off', error: 'off', update: 'off' }
   }
-  // important（默认）：任务完成走系统通知，错误保留应用内提示。
-  return { task: 'system', error: 'app', update: 'off' }
+  return { task: 'system', error: 'system', update: 'off' }
 }
 
 /** 判断当前分类配置是否匹配某个预设（用于设置页回显已选预设）。 */
@@ -134,23 +127,12 @@ const DEFAULT_CONFIG = {
   categories: {
     task: 'system',
     error: 'off',
-    update: 'app',
+    update: 'off',
   },
   // ---- 更新检查 ----
   checkUpdate: false,
   updateIntervalHours: 6,
   profile: '',              // 更新命令作用的 dsh profile；留空 = 从插件安装路径自动识别
-  // ---- 置顶（跨应用） ----
-  // mode = card   ：弹出**独立的无边框小卡片**（WinForms 原生窗口，真·置顶、不抢焦点）
-  // mode = window ：把 dsh 主窗口整体抬到所有应用之上（旧行为）
-  // mode = off    ：不出现在应用外，只保留应用内浮层
-  topmost: {
-    mode: 'off',
-    enabled: false,         // 兼容字段，等价于 mode !== 'off'
-    durationMs: 0,          // 卡片自动消失 / 置顶保持时长（ms），0 = 跟随浮层自动消失时长(autoDismissMs)
-    matchTitle: 'DeepSeek', // 按 PID 找不到窗口时的兜底匹配（窗口标题包含）
-  },
-  accent: '',               // 卡片强调色（#RRGGBB）；空 = 用默认蓝，followAccent 时由页面回传
 }
 
 /** 生成更新命令（两行，兼容不识别 `&&` 的 shell）。profile 省略时用 web。 */
@@ -177,38 +159,18 @@ function compareVersion(a, b) {
   return 0
 }
 
-/** 仅接受合法级别，其余一律收敛为 'off'。 */
+/** 仅接受合法级别；1.0.x 的 'app'（应用内提示）迁移为系统通知，其余非法值收敛为 'off'。 */
 function sanitizeLevel(v) {
+  if (v === 'app') return 'system'
   return LEVEL_IDS.indexOf(v) >= 0 ? v : 'off'
-}
-
-/** 归一化置顶呈现方式。 */
-function normalizeTopmost(input) {
-  const src = input && typeof input === 'object' ? input : {}
-  const d = DEFAULT_CONFIG.topmost
-  let mode
-  if (TOPMOST_MODE_IDS.indexOf(src.mode) >= 0) mode = src.mode
-  else if (src.enabled === false) mode = 'off'
-  else mode = d.mode
-  return {
-    mode: mode,
-    enabled: mode !== 'off',
-    durationMs:
-      typeof src.durationMs === 'number'
-        ? Math.max(0, Math.min(120000, src.durationMs | 0))
-        : d.durationMs,
-    matchTitle:
-      typeof src.matchTitle === 'string'
-        ? src.matchTitle.slice(0, 60)
-        : d.matchTitle,
-  }
 }
 
 /**
  * 把任意输入归一化为完整配置：
  * - 非对象输入按空对象处理；
  * - 显式声明且合法的字段保留，非法的收敛为默认值；
- * - 未声明的分类回退到 DEFAULT_CONFIG 的默认值。
+ * - 未声明的分类回退到 DEFAULT_CONFIG 的默认值；
+ * - 1.0.x 的 topmost（独立卡片 / 抬起窗口）与 accent 字段不再输出。
  */
 function normalizeConfig(input) {
   const src = input && typeof input === 'object' ? input : {}
@@ -216,10 +178,6 @@ function normalizeConfig(input) {
   for (const k of CATEGORY_KEYS) {
     const v = src.categories && src.categories[k]
     cats[k] = v === undefined ? DEFAULT_CONFIG.categories[k] : sanitizeLevel(v)
-  }
-  const legacyTopmost = src.topmost && typeof src.topmost === 'object' ? src.topmost : {}
-  if (legacyTopmost.alsoSystemToast === true && legacyTopmost.mode !== 'off' && legacyTopmost.enabled !== false && cats.task === 'app') {
-    cats.task = 'system'
   }
   return {
     enabled: src.enabled === undefined ? DEFAULT_CONFIG.enabled : src.enabled !== false,
@@ -241,10 +199,6 @@ function normalizeConfig(input) {
       typeof src.updateIntervalHours === 'number'
         ? Math.max(1, Math.min(72, src.updateIntervalHours | 0))
         : DEFAULT_CONFIG.updateIntervalHours,
-    topmost: normalizeTopmost(src.topmost),
-    accent: typeof src.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(src.accent.trim())
-      ? src.accent.trim()
-      : DEFAULT_CONFIG.accent,
     profile: typeof src.profile === 'string' ? src.profile.trim().slice(0, 40) : DEFAULT_CONFIG.profile,
     categories: cats,
   }
@@ -606,7 +560,6 @@ function ui(locale) {
     taskLevel: '任务完成',
     errorLevel: '错误失败',
     levelOff: '关闭',
-    levelApp: '应用内提示',
     levelSystem: '系统通知',
     testBtn: '发送测试通知',
     soundCues: '任务完成音效',
@@ -618,8 +571,8 @@ function ui(locale) {
     systemGranted: '已允许。横幅由系统设置控制。',
     systemDefault: '尚未授权，暂时在 DSH 窗口内显示。',
     systemDenied: '权限被拒绝。请检查应用或浏览器的通知设置。',
-    systemUnsupported: '当前环境使用应用内提示。',
-    systemFailed: '系统通知调用失败，已切换为应用内提示。',
+    systemUnsupported: '当前环境不支持系统通知，提示显示在 DSH 窗口内。',
+    systemFailed: '系统通知调用失败，已改为在 DSH 窗口内提示。',
     systemSubmitted: '已提交系统通知，请确认设备上出现横幅。',
     navigationFailed: '未能打开来源会话。请点击「查看结果」重试，或从会话列表打开。',
     navigationNoSession: '这条测试通知没有来源会话。请先打开一个会话，再进入设置发送测试通知。',
@@ -650,7 +603,6 @@ function ui(locale) {
     taskLevel: 'Task completed',
     errorLevel: 'Error',
     levelOff: 'Off',
-    levelApp: 'In-app toast',
     levelSystem: 'System notification',
     testBtn: 'Send test notification',
     soundCues: 'Task completion sound',
@@ -662,8 +614,8 @@ function ui(locale) {
     systemGranted: 'Allowed. The OS controls banners.',
     systemDefault: 'Permission pending. Notifications will appear inside DSH.',
     systemDenied: 'Permission denied. Check notification settings for the app or browser.',
-    systemUnsupported: 'This environment uses in-app notifications.',
-    systemFailed: 'System notification failed. DSH used an in-app toast.',
+    systemUnsupported: 'System notifications are unavailable here. Prompts appear inside the DSH window.',
+    systemFailed: 'System notification failed. DSH showed the prompt inside its window.',
     systemSubmitted: 'Submitted to the system. Check this device for a banner.',
     navigationFailed: 'The source conversation could not open. Retry View result or open it from the conversation list.',
     navigationNoSession: 'This test has no source conversation. Open a conversation before sending a test from Settings.',

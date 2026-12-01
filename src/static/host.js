@@ -9,7 +9,6 @@
 //
 // 构建：scripts/build-static.mjs 把本文件发布为 lib/index.js（原样复制）。
 import { createRequire } from 'node:module'
-import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -22,24 +21,6 @@ import {
   VERSION as FALLBACK_VERSION,
   normalizeConfig,
 } from './config.js'
-
-// 置顶脚本位置：lib/index.js → 插件根 → scripts/topmost.ps1
-let TOPMOST_SCRIPT = ''
-try {
-  TOPMOST_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'topmost.ps1')
-} catch (e) { /* 无法解析时置顶功能自动跳过 */ }
-
-// 独立卡片脚本位置：scripts/card.ps1（Windows：WinForms 无边框置顶浮窗）
-let CARD_SCRIPT = ''
-try {
-  CARD_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'card.ps1')
-} catch (e) { /* ignore */ }
-
-// macOS 独立卡片脚本：scripts/card-mac.sh（osascript 原生通知，跨应用置顶 + 通知中心留痕）
-let CARD_SCRIPT_MAC = ''
-try {
-  CARD_SCRIPT_MAC = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'card-mac.sh')
-} catch (e) { /* ignore */ }
 
 // 从自身安装路径推断 dsh profile：
 //   ~/.dsh/profiles/<name>/node_modules/dsh-task-toast/lib/index.js → <name>
@@ -72,10 +53,6 @@ const I18N = {
     testTitle: '测试通知',
     testBody: '这是一条来自任务提示插件的测试消息，用于验证通知链路。',
     testNoSession: '这是显示测试，没有来源会话；要验证跳转，请先打开一个会话再发送测试通知。',
-    cardProbeBody: '如果你看到这张卡片浮在所有窗口之上，说明独立卡片工作正常。点任意按钮即可关闭。',
-    viewResult: '查看结果',
-    later: '稍后',
-    dismiss: '忽略',
     updateTitle: () => '插件更新',
     updateBody: () => '请在 dshmarket 的已安装页面管理更新。',
   },
@@ -87,10 +64,6 @@ const I18N = {
     testTitle: 'Test notification',
     testBody: 'This is a test message from the task-toast plugin, used to verify the pipeline.',
     testNoSession: 'Display test only; no source conversation. To test navigation, open a conversation before sending a test.',
-    cardProbeBody: 'If this card floats above every window, the standalone card works. Click any button to close it.',
-    viewResult: 'View result',
-    later: 'Later',
-    dismiss: 'Dismiss',
     updateTitle: () => 'Plugin updates',
     updateBody: () => 'Manage updates on the Installed page in dshmarket.',
   },
@@ -134,126 +107,6 @@ export default {
     // Distribution and update execution belong to dshmarket / the Host.
     function resolveProfile() {
       return process.env.DSH_PROFILE || DETECTED_PROFILE || 'web'
-    }
-
-    // ---------- 置顶：把 dsh 客户端窗口抬到「所有应用之上」 ----------
-    let topmostActive = false
-    let topmostTimer = null
-
-    function topmostSupported() {
-      return process.platform === 'win32' && !!TOPMOST_SCRIPT
-    }
-
-    /**
-     * 调用 scripts/topmost.ps1 执行置顶 / 恢复。
-     * ProcessId 用 process.ppid（Electron 主进程），找不到窗口时脚本会按标题兜底匹配。
-     */
-    function runTopmost(action, durationMs) {
-      return new Promise((resolve) => {
-        if (!topmostSupported()) { resolve({ ok: false, error: 'unsupported-platform' }); return }
-        const cfg = config.topmost || {}
-        const args = [
-          '-NoProfile', '-ExecutionPolicy', 'Bypass',
-          '-File', TOPMOST_SCRIPT,
-          '-ProcessId', String(process.ppid || 0),
-          '-Action', action,
-          '-TitleContains', String(cfg.matchTitle || ''),
-        ]
-        if (typeof durationMs === 'number' && durationMs > 0) args.push('-Duration', String(durationMs))
-        try {
-          const child = spawn('powershell', args, { windowsHide: true })
-          let out = ''
-          let done = false
-          let timer = null
-          const finish = (r) => {
-            if (done) return
-            done = true
-            if (timer) clearTimeout(timer)
-            resolve(r)
-          }
-          timer = setTimeout(() => {
-            try { child.kill('SIGKILL') } catch (e) { /* ignore */ }
-            finish({ ok: false, error: 'timeout' })
-          }, 15000)
-          child.stdout.on('data', (d) => { out += String(d) })
-          child.stderr.on('data', () => { /* ignore */ })
-          child.on('error', (e) => finish({ ok: false, error: String((e && e.message) || e) }))
-          child.on('close', () => {
-            try {
-              const line = out.trim().split(/\r?\n/).filter(Boolean).pop() || ''
-              finish(JSON.parse(line))
-            } catch (e) {
-              finish({ ok: false, error: 'bad-output', raw: out.slice(-200) })
-            }
-          })
-        } catch (e) {
-          resolve({ ok: false, error: String((e && e.message) || e) })
-        }
-      })
-    }
-
-    /** 通知出现时：抬到最上层，并在时长结束后自动恢复。 */
-    function holdTopmost() {
-      const cfg = config.topmost || {}
-      if (!cfg.enabled || !topmostSupported() || disposed) return
-      const dur = cfg.durationMs > 0 ? cfg.durationMs : (config.autoDismissMs || 10000) + 1500
-      if (!topmostActive) {
-        topmostActive = true
-        runTopmost('topmost').then((r) => {
-          if (!r || !r.ok) {
-            topmostActive = false
-            console.warn('[dsh-task-toast] 置顶未生效（多为非桌面客户端或窗口未找到）：' + JSON.stringify(r))
-          } else {
-            console.log('[dsh-task-toast] 已置顶 dsh 窗口 ' + JSON.stringify((r.handles || []).map(String)) + '，' + dur + 'ms 后恢复')
-          }
-        }).catch(() => { topmostActive = false })
-      }
-      if (topmostTimer) {
-        try { if (typeof topmostTimer === 'function') topmostTimer(); else clearTimeout(topmostTimer) } catch (e) { /* ignore */ }
-      }
-      if (ctx.timer && typeof ctx.timer.timeout === 'function') {
-        topmostTimer = ctx.timer.timeout(() => { topmostTimer = null; releaseTopmost() }, dur)
-      }
-    }
-
-    /** 立即恢复窗口层级（用户在浮层上点了按钮时提前调用）。 */
-    function releaseTopmost() {
-      if (!topmostActive) return
-      topmostActive = false
-      if (topmostTimer) {
-        try { if (typeof topmostTimer === 'function') topmostTimer(); else clearTimeout(topmostTimer) } catch (e) { /* ignore */ }
-        topmostTimer = null
-      }
-      runTopmost('restore').catch(() => { /* ignore */ })
-    }
-
-    // ---------- 独立置顶小卡片（scripts/card.ps1） ----------
-    // 卡片按钮只通过其 Host 创建的子进程 stdout 返回动作，不开放本机 HTTP 回调。
-    const cardChildren = new Map()   // slot -> child; retained until the card process exits
-    const cardItems = new Map()      // id(seq) -> trusted notification captured by that Host
-    let cardSeq = 0
-    let latestCardView = 0
-    // 最近一次卡片结果（/version 暴露给设置页：卡片没弹出来时能直接看到原因）
-    let lastCard = { at: 0, ok: false, error: '尚未弹出过卡片' }
-
-    // 等待独立卡片完成首次编译和显示。
-    const CARD_WATCHDOG_MS = 20000
-
-    /** 卡片追踪日志路径（card.ps1 每阶段都会写），用于事后排障。 */
-    function cardLogPath() {
-      const base = process.env.LOCALAPPDATA || process.env.APPDATA
-        || join(homedir(), 'AppData', 'Local')
-        || join(homedir(), 'AppData', 'Roaming')
-      try { return join(base, 'dsh-task-toast', 'card.log') } catch (e) { return '' }
-    }
-    function readCardLog(maxChars) {
-      const p = cardLogPath()
-      if (!p) return ''
-      try {
-        if (!existsSync(p)) return ''
-        const t = readFileSync(p, 'utf8')
-        return t.length > maxChars ? t.slice(-maxChars) : t
-      } catch (e) { return '' }
     }
 
     // ---------- 通知历史（持久化，供「通知中心」回看；与内存队列独立，插件重启不丢） ----------
@@ -333,308 +186,6 @@ export default {
       return focus
     }
 
-    function cardSupported() {
-      if (process.platform === 'win32') {
-        if (!CARD_SCRIPT) return false
-        try { return existsSync(CARD_SCRIPT) } catch (e) { return false }
-      }
-      if (process.platform === 'darwin') {
-        if (!CARD_SCRIPT_MAC) return false
-        try { return existsSync(CARD_SCRIPT_MAC) } catch (e) { return false }
-      }
-      return false
-    }
-
-    /** 当前平台的独立卡片脚本路径（win32 → card.ps1，darwin → card-mac.sh）。 */
-    function cardScriptForPlatform() {
-      if (process.platform === 'win32') return CARD_SCRIPT
-      if (process.platform === 'darwin') return CARD_SCRIPT_MAC
-      return ''
-    }
-
-    /** 取一个空闲槽位，让多张卡片竖向堆叠而不是叠在一起。 */
-    function allocSlot() {
-      for (let i = 0; i < 8; i += 1) {
-        if (!cardChildren.has(i)) return i
-      }
-      return cardChildren.size
-    }
-
-    function cardTimeoutMs() {
-      const c = config.topmost || {}
-      const base = c.durationMs > 0 ? c.durationMs : (config.autoDismissMs || 10000)
-      return Math.max(3000, Math.min(120000, base))
-    }
-
-    /**
-     * 启动独立卡片进程，并等待它回报「窗口已显示」。
-     * 返回 Promise<{ ok, error, stderr }>：
-     *   · 卡片确认显示 → { ok: true }
-     *   · 进程异常退出 / 5 秒内未显示 → { ok: false, error, stderr }
-     * 调用方在失败时必须把通知转回应用内呈现 —— 通知永远不能因为卡片挂了而丢掉。
-     */
-    /** 卡片启动参数（card.ps1） */
-    function cardArgs(item, slot) {
-      const id = String(item.seq)
-      const t = i18n(config)
-      const args = [
-        '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass',
-        '-File', CARD_SCRIPT,
-        '-Title', String(item.title || '').replace(/[\r\n]+/g, ' ').slice(0, 120),
-        '-Body', String(item.body || '').replace(/[\r\n]+/g, ' ').slice(0, 300),
-        '-Locale', config.locale === 'en' ? 'en' : 'zh',
-        '-Position', String(config.position || 'bottom-right'),
-        '-Theme', String(config.theme || 'auto'),
-        '-Accent', config.accent || '#007AFF',
-        '-Timeout', String(cardTimeoutMs()),
-        '-Slot', String(slot),
-        '-Id', id,
-        // Localized button labels stay out of the PowerShell and embedded C# source.
-        '-BtnView', t.viewResult,
-        '-BtnLater', t.later,
-        '-BtnIgnore', t.dismiss,
-      ]
-      return args
-    }
-
-    /**
-     * 按当前平台拼出「独立卡片」启动命令：
-     *   · win32  → powershell card.ps1 <flags>
-     *   · darwin → bash card-mac.sh <flags>（原生通知，跨应用置顶 + 通知中心）
-     * 返回 null 表示当前平台不支持（调用方应回退应用内呈现）。
-     */
-    /** macOS 独立卡片启动参数：card-mac.sh 只认这些 flag（会忽略 -NoProfile/-File 等 PowerShell 专属项）。 */
-    function cardMacArgs(item) {
-      const id = String(item.seq)
-      const t = i18n(config)
-      return [
-        '-Title', String(item.title || '').replace(/[\r\n]+/g, ' ').slice(0, 120),
-        '-Body', String(item.body || '').replace(/[\r\n]+/g, ' ').slice(0, 300),
-        '-Locale', config.locale === 'en' ? 'en' : 'zh',
-        '-Position', String(config.position || 'bottom-right'),
-        '-Theme', String(config.theme || 'auto'),
-        '-Accent', config.accent || '#007AFF',
-        '-Timeout', String(cardTimeoutMs()),
-        '-Slot', '0',
-        '-Id', id,
-        '-BtnView', t.viewResult,
-        '-BtnLater', t.later,
-        '-BtnIgnore', t.dismiss,
-      ]
-    }
-
-    function cardSpawnArgs(item, slot) {
-      const flags = cardArgs(item, slot)
-      if (process.platform === 'win32') return { cmd: 'powershell', args: flags }
-      if (process.platform === 'darwin') {
-        const sc = cardScriptForPlatform()
-        if (!sc) return null
-        // 不再复用 PowerShell 的 flags（-NoProfile/-File 等会被 shell 解析器当作未知单参吃掉），
-        // 改用 card-mac.sh 专属的干净 flag 列表。
-        return { cmd: 'bash', args: [sc].concat(cardMacArgs(item)) }
-      }
-      return null
-    }
-
-
-    function acceptCardAction(id, action, slot, child) {
-      if (disposed || cardChildren.get(slot) !== child) return false
-      if (action !== 'view' && action !== 'later' && action !== 'ignore') return false
-      const item = cardItems.get(id)
-      if (!item) return false
-      cardItems.delete(id)
-      console.log('[dsh-task-toast] 卡片进程动作：action=' + action + ' id=' + id)
-
-      if (action === 'view') {
-        const sessionId = item.sessionId || null
-        const request = ++latestCardView
-        Promise.resolve().then(() => activateDesktopWindow()).then((activation) => {
-          if (disposed || request !== latestCardView) return
-          const navigation = {
-            seq: ++seq, kind: 'card-view', category: 'noop', sessionId,
-            sessionTarget: item.sessionTarget, title: '', body: '', silent: true, activation,
-          }
-          queue.push(navigation)
-          if (queue.length > MAX_QUEUE) queue.shift()
-          while (waiters.length) {
-            const waiter = waiters.shift()
-            try { if (waiter.dispose) waiter.dispose() } catch (e) { /* ignore */ }
-            try { waiter.resolve({ items: [navigation], seq: seq }) } catch (e) { /* ignore */ }
-          }
-        }).catch((error) => {
-          console.warn('[dsh-task-toast] 卡片点击后激活 Desktop 失败：' + String((error && error.message) || error))
-        })
-        return true
-      }
-
-      if (action === 'later' && ctx.timer && typeof ctx.timer.timeout === 'function') {
-        ctx.timer.timeout(() => {
-          if (!disposed) notify(item.category, item.sessionId, item.title, item.body, undefined, item.sessionTarget)
-        }, 5 * 60 * 1000)
-      }
-      return true
-    }
-
-    function spawnCard(item) {
-      return new Promise((resolve) => {
-        if (!cardSupported() || disposed) { resolve({ ok: false, error: 'card script unavailable' }); return }
-        const slot = allocSlot()
-        const id = String(item.seq)
-        cardItems.set(id, item)
-        if (cardItems.size > 40) {
-          const oldest = cardItems.keys().next().value
-          if (oldest !== undefined) cardItems.delete(oldest)
-        }
-        cardSeq += 1
-
-        const sp = cardSpawnArgs(item, slot)
-        if (!sp) { cardItems.delete(id); resolve({ ok: false, error: 'card spawn args unavailable' }); return }
-
-        let child
-        try {
-          child = spawn(sp.cmd, sp.args, { windowsHide: true })
-        } catch (e) {
-          cardItems.delete(id)
-          resolve({ ok: false, error: 'spawn: ' + ((e && e.message) || e), stderr: '' })
-          return
-        }
-
-        const startedAt = Date.now()
-        let settled = false
-        let stderrBuf = ''
-        let stdoutBuffer = ''
-        let stage = 'boot'
-        let watchdog = null
-        const release = () => {
-          if (cardChildren.get(slot) === child) cardChildren.delete(slot)
-        }
-        cardChildren.set(slot, child)
-
-        const settle = (ok, error) => {
-          if (settled) return
-          settled = true
-          if (watchdog) { try { clearTimeout(watchdog) } catch (e) { /* ignore */ } }
-          lastCard = {
-            at: Date.now(),
-            ok: ok,
-            error: ok ? '' : String(error || 'unknown'),
-            stage: stage,
-            ms: Date.now() - startedAt,
-          }
-          if (!ok) {
-            console.warn('[dsh-task-toast] 独立卡片未显示（阶段=' + stage + '，' + error + '），通知转回应用内呈现')
-            if (stderrBuf) console.warn('[dsh-task-toast] 卡片 stderr：' + stderrBuf.slice(-600))
-            cardItems.delete(id)
-            try { child.kill() } catch (e) { /* ignore */ }
-          } else {
-            console.log('[dsh-task-toast] 独立卡片已显示 #' + cardSeq + '（slot ' + slot + '，' + cardTimeoutMs() + 'ms 后自动消失）')
-          }
-          resolve({ ok: ok, error: ok ? '' : String(error || 'unknown'), stage: stage, stderr: stderrBuf.slice(-300) })
-        }
-
-        // 20 秒内没等到「窗口已显示」才判定失败。
-        // 冷启动时 PowerShell 需要即时编译 C#，实测可到 4~5 秒；5 秒会误杀。
-        watchdog = setTimeout(() => {
-          settle(false, 'timeout: 卡片 ' + (CARD_WATCHDOG_MS / 1000) + ' 秒内未报告窗口已显示（最后阶段=' + stage + '）')
-        }, CARD_WATCHDOG_MS)
-
-        try {
-          if (child.stderr) child.stderr.on('data', (d) => { stderrBuf += String(d); if (stderrBuf.length > 4000) stderrBuf = stderrBuf.slice(-2000) })
-          if (child.stdout) child.stdout.on('data', (d) => {
-            stdoutBuffer += String(d)
-            // The child writes newline-delimited JSON. Keep partial chunks until
-            // complete; bound malformed/no-newline output to avoid unbounded memory.
-            if (stdoutBuffer.length > 8192) {
-              const lastNewline = stdoutBuffer.lastIndexOf('\n')
-              stdoutBuffer = lastNewline >= 0 ? stdoutBuffer.slice(lastNewline + 1) : stdoutBuffer.slice(-4096)
-            }
-            let newline
-            while ((newline = stdoutBuffer.indexOf('\n')) >= 0) {
-              const line = stdoutBuffer.slice(0, newline).trim()
-              stdoutBuffer = stdoutBuffer.slice(newline + 1)
-              if (!line || line.length > 4096) continue
-              let message
-              try { message = JSON.parse(line) } catch { continue }
-              if (message && typeof message.stage === 'string') {
-                stage = message.stage
-                if (stage === 'shown') settle(true, '')
-              }
-              if (message && message.type === 'card-action') {
-                acceptCardAction(id, message.action, slot, child)
-              }
-            }
-          })
-        } catch (e) { /* ignore */ }
-
-        child.on('error', (e) => settle(false, 'spawn error: ' + ((e && e.message) || e)))
-        child.on('close', (code) => {
-          release()
-          cardItems.delete(id)
-          if (!settled) {
-            const tail = stderrBuf ? ' · ' + stderrBuf.slice(-160).replace(/\s+/g, ' ') : ''
-            settle(false, '进程提前退出 code=' + code + '（阶段=' + stage + '，耗时 ' + (Date.now() - startedAt) + 'ms）' + tail)
-          }
-        })
-      })
-    }
-
-    /** 关闭全部卡片（停止插件 / 关闭功能时调用，避免残留窗口）。 */
-    function closeAllCards() {
-      for (const child of Array.from(cardChildren.values())) {
-        try { child.kill() } catch (e) { /* ignore */ }
-      }
-      cardChildren.clear()
-      cardItems.clear()
-    }
-
-    function topmostMode() {
-      const c = config.topmost || {}
-      return c.mode === 'card' || c.mode === 'window' || c.mode === 'off' ? c.mode : 'off'
-    }
-
-    // ---------- 卡片自检：启动后跑一次 `-SelfTest 1`（不创建窗口） ----------
-    // 目的是把「卡片能不能用」提前暴露到日志里，而不是等真实通知才发现。
-    let cardSelfTest = 'pending'
-    function runCardSelfTest() {
-      if (!cardSupported()) { cardSelfTest = 'unsupported'; return }
-      let child
-      try {
-        if (process.platform === 'darwin') {
-          child = spawn('bash', [cardScriptForPlatform(), '-SelfTest', '1'], { windowsHide: true })
-        } else {
-          child = spawn('powershell', [
-            '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass',
-            '-File', CARD_SCRIPT, '-SelfTest', '1',
-          ], { windowsHide: true })
-        }
-      } catch (e) {
-        cardSelfTest = 'spawn error: ' + ((e && e.message) || e)
-        console.warn('[dsh-task-toast] 卡片自检无法启动：' + cardSelfTest)
-        return
-      }
-      let out = ''
-      let err = ''
-      const to = setTimeout(() => { try { child.kill() } catch (e) { /* ignore */ } }, 25000)
-      if (child.stdout) child.stdout.on('data', (d) => { out += String(d) })
-      if (child.stderr) child.stderr.on('data', (d) => { err += String(d) })
-      child.on('error', (e) => {
-        clearTimeout(to)
-        cardSelfTest = 'spawn error: ' + ((e && e.message) || e)
-        console.warn('[dsh-task-toast] 卡片自检失败（将回退到提升窗口）：' + cardSelfTest)
-      })
-      child.on('close', (code) => {
-        clearTimeout(to)
-        if (code === 0 && out.indexOf('"ok":true') >= 0) {
-          cardSelfTest = 'ok'
-          console.log('[dsh-task-toast] 卡片自检通过：独立卡片可用（亚克力模糊 + 圆角 + 置顶）')
-        } else {
-          cardSelfTest = 'fail: ' + (err || out || ('exit ' + code)).replace(/\s+/g, ' ').slice(0, 400)
-          console.warn('[dsh-task-toast] 卡片自检失败（真实通知时会自动回退到提升窗口）：' + cardSelfTest)
-        }
-      })
-    }
-
-
     function sendJson(res, code, obj) {
       try {
         const body = JSON.stringify(Array.isArray(obj.items) ? { ...obj, streamId: runtime.streamId } : obj)
@@ -665,31 +216,6 @@ export default {
       }
     }
 
-    /** 把一条通知投递给 Client；system 由 Client 负责操作系统通知。 */
-    function pushItem(item, level) {
-      if (level === 'system') {
-        item.delivery = 'system'
-        enqueueVisible(item)
-        return { mode: 'system', carded: false }
-      }
-      const mode = topmostMode()
-      if (mode === 'card') {
-        spawnCard(item).then((r) => {
-          if (!r || !r.ok) {
-            // 卡片没起来时回退到应用内浮层，并尽力抬起 dsh 窗口。
-            enqueueVisible(item)
-            holdTopmost()
-          }
-        }).catch(() => { enqueueVisible(item); holdTopmost() })
-        return { mode: mode, carded: null } // carded 由 spawnCard 异步决定
-      }
-      if (mode === 'window') {
-        holdTopmost()
-      }
-      enqueueVisible(item)
-      return { mode: mode, carded: false }
-    }
-
     /** 入队一条通知（已按配置过滤），并唤醒所有挂起的长轮询等待者。 */
     function notify(category, sessionId, title, body, focusAtEvent, sessionTarget) {
       if (disposed || !config.enabled) return
@@ -718,15 +244,15 @@ export default {
         body: String(body || '').slice(0, 4000),
         replaceSeq: replaceSeq,
         groupCount: groupCount,
+        delivery: 'system',
       }
-      if (level === 'system') item.delivery = 'system'
       if (!replaceSeq) groupBuf.set(key, { seq: item.seq, at: now, count: 1 })
       else if (groupBuf.size > 200) {
         for (const [k, v] of groupBuf) if (now - v.at > GROUP_WINDOW_MS) groupBuf.delete(k)
       }
       recordHistory(item)
       if (suppressForStreaming) return
-      pushItem(item, level)
+      enqueueVisible(item)
     }
 
     async function readTitle(sessionId) {
@@ -957,26 +483,10 @@ export default {
             sessionId: sessionId,
             title: t.testTitle,
             body: sessionId ? t.testBody : t.testNoSession,
+            delivery: 'system',
           }
-          if (config.categories.task === 'system') {
-            item.delivery = 'system'
-            enqueueVisible(item)
-            sendJson(res, 200, { ok: true, mode: 'system', queued: true })
-            return
-          }
-          const mode = topmostMode()
-          if (mode === 'card') {
-            // 等卡片真正「窗口已显示」再答复，失败时把原因带回给页面
-            const r = await spawnCard(item)
-            sendJson(res, 200, {
-              ok: true, mode: mode, carded: r.ok, cardSupported: cardSupported(),
-              stage: r.stage || undefined, error: r.error || undefined, stderr: r.stderr || undefined,
-            })
-            return
-          }
-          if (mode === 'window') holdTopmost()
           enqueueVisible(item)
-          sendJson(res, 200, { ok: true, mode: mode, carded: false, cardSupported: cardSupported() })
+          sendJson(res, 200, { ok: true, mode: 'system', queued: true })
         },
       })
 
@@ -1034,12 +544,7 @@ export default {
             updateProvider: 'dshmarket',
             profile: resolveProfile(),
             repo: REPO,
-            mode: topmostMode(),
-            cardSupported: cardSupported(),
-            cardSelfTest: cardSelfTest,
-            lastCard: lastCard,
-            cardLogPath: cardLogPath(),
-            cardLog: readCardLog(1200),
+            mode: 'system',
           }, { local: LOCAL_VERSION, hasUpdate: false }))
         },
       })
@@ -1059,75 +564,6 @@ export default {
         handler: async (req, res) => {
           if (req.method !== 'POST') { sendJson(res, 405, { ok: false }); return }
           sendJson(res, 410, { ok: false, code: 'market-managed-updates', provider: 'dshmarket' })
-        },
-      })
-
-      safeRegister('/topmost', {
-        kind: 'exact',
-        path: '/dsh-task-toast/topmost',
-        handler: async (req, res) => {
-          if (req.method !== 'POST') { sendJson(res, 405, { ok: false }); return }
-          const body = await readJson(req)
-          const action = body && body.action === 'restore' ? 'restore' : body && body.action === 'probe' ? 'probe' : 'hold'
-          if (action === 'restore') {
-            releaseTopmost()
-            sendJson(res, 200, { ok: true, action: 'restore' })
-            return
-          }
-          if (action === 'probe') {
-            // 探针：卡片模式下弹一张示例卡片并等结果；窗口模式下抬 3 秒后自动还原
-            if (topmostMode() === 'card') {
-              if (!cardSupported()) { sendJson(res, 200, { ok: false, mode: 'card', error: 'card script unavailable' }); return }
-              const t = i18n(config)
-              const r = await spawnCard({
-                seq: ++seq,
-                category: 'test',
-                sessionId: null,
-                title: t.testTitle,
-                body: t.cardProbeBody,
-              })
-              sendJson(res, 200, { ok: r.ok, mode: 'card', action: 'probe', error: r.error || undefined, stderr: r.stderr || undefined })
-              return
-            }
-            const rp = await runTopmost('topmost', 3000)
-            sendJson(res, 200, Object.assign({ action: 'probe', mode: 'window' }, rp))
-            return
-          }
-          const r = await runTopmost('topmost')
-          sendJson(res, 200, Object.assign({ action: action }, r))
-        },
-      })
-
-      // Deprecated native callback route remains authenticated and never reads a body.
-      // The Windows card now reports actions through its Host-owned process pipe.
-      safeRegister('/card-action', {
-        kind: 'exact',
-        path: '/dsh-task-toast/card-action',
-        handler: (_req, res) => sendJson(res, 410, { ok: false, error: 'deprecated-action-channel' }),
-      })
-
-      safeRegister('/card', {
-        kind: 'exact',
-        path: '/dsh-task-toast/card',
-        handler: async (req, res) => {
-          if (req.method !== 'POST') { sendJson(res, 405, { ok: false }); return }
-          const body = await readJson(req)
-          const action = body && body.action === 'close-all' ? 'close-all' : 'probe'
-          if (action === 'close-all') {
-            closeAllCards()
-            sendJson(res, 200, { ok: true, action: action })
-            return
-          }
-          if (!cardSupported()) { sendJson(res, 200, { ok: false, error: 'card script unavailable' }); return }
-          const t = i18n(config)
-          const r = await spawnCard({
-            seq: ++seq,
-            category: 'test',
-            sessionId: null,
-            title: t.testTitle,
-            body: t.cardProbeBody,
-          })
-          sendJson(res, 200, { ok: r.ok, mode: topmostMode(), error: r.error || undefined, stderr: r.stderr || undefined })
         },
       })
 
@@ -1151,14 +587,7 @@ export default {
         },
       })
 
-      console.log('[dsh-task-toast] host 已挂载：14 条 HTTP 路由（/dsh-task-toast/{state,config,activate,active,test,poll,version,check-update,update,topmost,card,card-action,history,history/clear}）注册完成。')
-      console.log('[dsh-task-toast] 通知呈现方式 = ' + topmostMode() + '（card 独立卡片 / window 抬窗口 / off 关闭）；卡片脚本可用 = ' + cardSupported())
-    }
-
-    // ---------- 启动卡片自检（4s 后执行，避免与 dsh 启动抢资源） ----------
-    if (topmostMode() === 'card' && cardSupported()) {
-      if (ctx.timer && typeof ctx.timer.timeout === 'function') ctx.timer.timeout(runCardSelfTest, 4000)
-      else runCardSelfTest()
+      console.log('[dsh-task-toast] host 已挂载：11 条 HTTP 路由（/dsh-task-toast/{state,config,activate,active,test,poll,version,check-update,update,history,history/clear}）注册完成。')
     }
 
     // ---------- 事件源（静态 Host 共享任务通知管线） ----------
@@ -1251,8 +680,6 @@ export default {
         disposed = true
         runtime.seq = seq
         runtime.config = config
-        releaseTopmost()
-        closeAllCards()
         while (waiters.length) {
           const w = waiters.shift()
           try { if (w.dispose) w.dispose() } catch (e) { /* ignore */ }

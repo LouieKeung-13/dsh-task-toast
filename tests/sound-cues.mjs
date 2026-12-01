@@ -122,7 +122,7 @@ async function verifyClient(isStatic) {
   }
   const slots = { inject(name, callback) { callback() }, register(spec, factory) { registrations.set(spec.id, factory) } }
   function request(name, body) {
-    if (name === 'state') return Promise.resolve({ config: normalizeConfig({ checkUpdate: false, topmost: { mode: 'card' } }) })
+    if (name === 'state') return Promise.resolve({ config: normalizeConfig({ checkUpdate: false, topmost: { mode: 'card' }, categories: { task: 'app', error: 'app' } }) })
     if (name === 'version') return Promise.resolve({ local: 'test' })
     if (name.startsWith('poll')) return new Promise((resolve) => { pendingPoll = resolve })
     if (name === 'test') { testedSessions.push(body.sessionId); return Promise.resolve({ ok: true }) }
@@ -159,21 +159,21 @@ async function verifyClient(isStatic) {
     if (isStatic) {
       const labels = nodes(tree).flatMap((node) => node.children.filter((value) => typeof value === 'string'))
       assert.ok(labels.includes('插件更新'))
-      assert.ok(button(tree, '测试卡片'), 'card mode must keep the settings panel renderable')
+      assert.ok(button(tree, '发送测试通知'), 'a legacy card config must keep the settings panel renderable')
+      assert.equal(button(tree, '测试卡片'), undefined, 'the standalone card test is removed')
       assert.ok(button(tree, '打开插件页'))
       button(tree, '打开插件页').props.onClick()
       assert.deepEqual(pluginPageVisits, ['plugins'])
       assert.equal(labels.some((label) => label.includes('同步插件文件') || label.includes('复制安装命令')), false)
       assert.equal(labels.some((label) => /\bv?\d+\.\d+\.\d+\b/.test(label)), false, 'internal version numbers must not appear in settings')
-       let settingsTree = render()
-       const topmost = nodes(settingsTree).find((node) => node.tag === 'select' && node.children.some((option) => option.props?.value === 'card'))
-       assert.ok(topmost, 'presentation mode selector renders')
-       topmost.props.onChange({ target: { value: 'off' } })
-       settingsTree = render()
-       const cardTopmost = nodes(settingsTree).find((node) => node.tag === 'select' && node.children.some((option) => option.props?.value === 'card'))
-       cardTopmost.props.onChange({ target: { value: 'card' } })
-       settingsTree = render()
-       assert.ok(button(settingsTree, '测试卡片'), 'settings remains rendered after switching back to Card')
+      assert.equal(nodes(tree).some((node) => node.tag === 'option' && (node.props?.value === 'card' || node.props?.value === 'window')), false, 'no presentation mode selector remains')
+      const levelSelects = nodes(tree).filter((node) => node.tag === 'select' && node.children.some((option) => option.props?.value === 'system'))
+      assert.equal(levelSelects.length, 2, 'task and error level selectors render')
+      for (const levelSelect of levelSelects) {
+        assert.deepEqual(levelSelect.children.map((option) => option.props.value), ['off', 'system'], 'levels offer only Off and System notification')
+        assert.equal(levelSelect.props.value, 'system', 'legacy in-app levels display as system notifications')
+      }
+      assert.ok(labels.some((label) => label.includes('设置优先通知') && label.includes('专注模式')), 'Do Not Disturb guidance covers Windows and macOS')
     }
     let select = nodes(tree).find((node) => node.props['aria-label'] === '任务完成音效')
     assert.ok(select, 'sound row is rendered')

@@ -30,8 +30,6 @@ const api = {
   test: (sessionId) => fetchJson('/test', { method: 'POST', body: JSON.stringify({ sessionId }) }),
   poll: (since, stream) => fetchJson('/poll?since=' + encodeURIComponent(String(since)) + (stream ? '&stream=' + encodeURIComponent(stream) : '')),
   version: () => fetchJson('/version'),
-  topmost: (action) => fetchJson('/topmost', { method: 'POST', body: JSON.stringify({ action: action }) }),
-  card: (action) => fetchJson('/card', { method: 'POST', body: JSON.stringify({ action: action }) }),
   history: () => fetchJson('/history'),
   historyClear: () => fetchJson('/history/clear', { method: 'POST' }),
 }
@@ -40,22 +38,21 @@ const api = {
 function ui(locale) {
   const zh = {
     settingsTitle: '任务提示',
-    settingsHint: '任务完成时，在所选角落弹出提示窗口，可查看结果、稍后处理或忽略。设置仅作用于本机当前安装。',
+    settingsHint: '任务完成时发送系统通知，点击通知会抬起 DSH 窗口并打开来源会话。设置仅作用于本机当前安装。',
     enable: '启用任务提示',
     language: '界面语言',
     theme: '主题',
     followAccent: '跟随 dsh 皮肤主题色',
-    position: '弹出位置',
+    position: '窗口内提示位置',
     viewBehavior: '「查看结果」行为',
     showSummary: '显示结果摘要',
     onlyOther: '仅推送其他会话（当前正在查看的会话不提示）',
-    // 与应用内浮层的「自动消失」区分：本项只管应用内浮层，两者互不影响
-    autoDismiss: '应用内浮层自动消失（秒，0 = 不自动关闭）',
-    autoDismissHint: '只作用于 dsh 窗口里的浮层气泡，与「卡片停留」互不冲突；卡片弹出成功时应用内不再重复弹。',
+    autoDismiss: '窗口内提示自动消失（秒，0 = 不自动关闭）',
+    autoDismissHint: '系统通知未授权、被拒绝或发送失败时，提示改为显示在 DSH 窗口内；位置和自动消失只作用于这类窗口内提示。',
+    dndHint: '勿扰、专注或全屏时，系统会把通知直接收进通知中心。需要照常弹出时，请在系统设置里把 DeepSeek Harness 加入允许的应用：Windows 在「设置 > 系统 > 通知 > 设置优先通知」，macOS 在「系统设置 > 专注模式 > 允许的 App」。',
     taskLevel: '任务完成',
     errorLevel: '错误失败',
     levelOff: '关闭',
-    levelApp: '应用内提示',
     levelSystem: '系统通知',
     testBtn: '发送测试通知',
     soundCues: '任务完成音效',
@@ -67,8 +64,8 @@ function ui(locale) {
     systemGranted: '已允许。横幅由系统设置控制。',
     systemDefault: '尚未授权，暂时在 DSH 窗口内显示。',
     systemDenied: '权限被拒绝。请检查应用或浏览器的通知设置。',
-    systemUnsupported: '当前环境使用应用内提示。',
-    systemFailed: '系统通知调用失败，已切换为应用内提示。',
+    systemUnsupported: '当前环境不支持系统通知，提示显示在 DSH 窗口内。',
+    systemFailed: '系统通知调用失败，已改为在 DSH 窗口内提示。',
     systemSubmitted: '已提交系统通知，请确认设备上出现横幅。',
     navigationFailed: '未能打开来源会话。请点击「查看结果」重试，或从会话列表打开。',
     navigationNoSession: '这条测试通知没有来源会话。请先打开一个会话，再进入设置发送测试通知。',
@@ -85,24 +82,6 @@ function ui(locale) {
     maintenanceHint: '仅通过 dshmarket 管理更新。在插件页进入「插件市场 → 已安装」。更新后按宿主结果直接生效、刷新页面或重启。',
     openPlugins: '打开插件页',
     pluginsUnavailable: '请从侧边栏打开「插件 → 插件市场 → 已安装」。',
-    // ---- 置顶 / 独立卡片 ----
-    topmost: '应用内提示呈现方式（可选）',
-    modeCard: '独立置顶小卡片',
-    modeWindow: '提升 dsh 窗口',
-    modeOff: '关闭（仅应用内）',
-    topmostHint: '只影响选择了「应用内提示」的通知。系统通知使用操作系统横幅，不会同时弹出独立卡片。独立卡片提供查看、稍后、忽略；不需要这些操作时保持关闭即可。',
-    topmostDuration: '卡片停留（秒，0 = 跟随浮层）',
-    topmostDurationHint: '只作用于独立卡片 / 窗口置顶的时长，与「应用内浮层自动消失」是两条独立计时，不冲突。鼠标停在卡片上时会暂停倒计时。',
-    topmostTest: '测试置顶',
-    topmostOk: '已置顶，3 秒后自动恢复',
-    topmostFail: '置顶未生效（非桌面客户端，或未找到 dsh 窗口）',
-    topmostCancel: '已取消置顶',
-    cardTest: '测试卡片',
-    cardOk: '卡片已弹出，请看屏幕角落',
-    cardFail: '卡片未能弹出',
-    cardUnsupported: '当前环境不支持独立卡片（仅 Windows 桌面客户端）',
-    cardSelfTest: '卡片自检',
-    cardSelfOk: '通过（可正常弹出）',
     // ---- 通知中心 ----
     history: '通知历史',
     historyTitle: '通知历史',
@@ -112,22 +91,21 @@ function ui(locale) {
   }
   const en = {
     settingsTitle: 'Task notifications',
-    settingsHint: 'When a task finishes, a prompt appears in the chosen corner. You can view the result, snooze, or dismiss it. Settings apply to this local install only.',
+    settingsHint: 'When a task finishes, DSH sends a system notification. Clicking it raises the DSH window and opens the source conversation. Settings apply to this local install only.',
     enable: 'Enable task notifications',
     language: 'UI language',
     theme: 'Theme',
     followAccent: 'Match dsh skin accent',
-    position: 'Overlay position',
+    position: 'In-window prompt position',
     viewBehavior: '"View result" behavior',
     showSummary: 'Show result summary',
     onlyOther: 'Only other sessions (suppress the one you are viewing)',
-    // 与应用内浮层的「自动消失」区分：本项只管应用内浮层，两者互不影响
-    autoDismiss: 'In-app overlay auto-dismiss (seconds, 0 = never)',
-    autoDismissHint: 'Applies only to the in-app bubble; independent of “Card lifetime”. When the card shows successfully, no in-app bubble is rendered.',
+    autoDismiss: 'In-window prompt auto-dismiss (seconds, 0 = never)',
+    autoDismissHint: 'When system notifications are not allowed, are denied, or fail, the prompt appears inside the DSH window instead. Position and auto-dismiss apply only to these in-window prompts.',
+    dndHint: 'During Do Not Disturb, Focus, or full-screen apps, the OS sends notifications straight to the notification center. To let them through, allow DeepSeek Harness in system settings: on Windows, Settings > System > Notifications > Set priority notifications; on macOS, System Settings > Focus > Allowed Apps.',
     taskLevel: 'Task completed',
     errorLevel: 'Error',
     levelOff: 'Off',
-    levelApp: 'In-app toast',
     levelSystem: 'System notification',
     testBtn: 'Send test notification',
     soundCues: 'Task completion sound',
@@ -139,8 +117,8 @@ function ui(locale) {
     systemGranted: 'Allowed. The OS controls banners.',
     systemDefault: 'Permission pending. Notifications will appear inside DSH.',
     systemDenied: 'Permission denied. Check notification settings for the app or browser.',
-    systemUnsupported: 'This environment uses in-app notifications.',
-    systemFailed: 'System notification failed. DSH used an in-app toast.',
+    systemUnsupported: 'System notifications are unavailable here. Prompts appear inside the DSH window.',
+    systemFailed: 'System notification failed. DSH showed the prompt inside its window.',
     systemSubmitted: 'Submitted to the system. Check this device for a banner.',
     navigationFailed: 'The source conversation could not open. Retry View result or open it from the conversation list.',
     navigationNoSession: 'This test has no source conversation. Open a conversation before sending a test from Settings.',
@@ -157,24 +135,6 @@ function ui(locale) {
     maintenanceHint: 'Updates are managed only through dshmarket. Open Plugins → Plugin Market → Installed, then follow the Host outcome: applied, refresh, or restart.',
     openPlugins: 'Open Plugins',
     pluginsUnavailable: 'Open Plugins → Plugin Market → Installed from the sidebar.',
-    // ---- Topmost / standalone card ----
-    topmost: 'In-app presentation (optional)',
-    modeCard: 'Standalone floating card',
-    modeWindow: 'Raise the dsh window',
-    modeOff: 'Off (in-app only)',
-    topmostHint: 'Only affects categories set to In-app toast. System notifications use OS banners and do not also show a standalone card. Cards add View, Later and Dismiss actions; leave this Off if you only need system notifications.',
-    topmostDuration: 'Card lifetime (seconds, 0 = follow overlay)',
-    topmostDurationHint: 'Only controls the standalone card / topmost window. It is a separate timer from “auto-dismiss” — no conflict. The countdown pauses while the cursor rests on the card.',
-    topmostTest: 'Test topmost',
-    topmostOk: 'Raised on top — restores in 3s',
-    topmostFail: 'Topmost did not apply (not the desktop client, or window not found)',
-    topmostCancel: 'Topmost released',
-    cardTest: 'Test card',
-    cardOk: 'Card shown — check the screen corner',
-    cardFail: 'Card could not be shown',
-    cardUnsupported: 'Standalone card is unavailable here (Windows desktop client only)',
-    cardSelfTest: 'Card self-test',
-    cardSelfOk: 'passed (card can be shown)',
     // ---- Notification center ----
     history: 'History',
     historyTitle: 'Notification history',
@@ -409,8 +369,6 @@ const apply = async (ctx) => {
     const tm = snoozeTimers.get(id)
     if (tm) { try { clearTimeout(tm) } catch (e) { /* ignore */ } snoozeTimers.delete(id) }
     emitter.emit()
-    // 所有浮层都关掉后，立即把 dsh 窗口层级还原（不必等置顶定时器到期）
-    if (!state.toasts.length) api.topmost('restore').catch(() => { /* ignore */ })
   }
 
   function snoozeToast(toast) {
@@ -484,11 +442,6 @@ const apply = async (ctx) => {
 
   async function handleItem(item) {
     if (!item || state.disposed) return
-    // 独立卡片回跳不发提示音，页面只负责消费会话导航。
-    if (item.kind === 'card-view') {
-      if (item.sessionId) openSession(item.sessionTarget || item.sessionId, { restoreWindow: item.activation?.ok === false })
-      return
-    }
     if (item.silent) return
     const lifetime = item.category === 'test' ? 10000 : state.config.autoDismissMs || 0
     const level = (state.config.categories || {})[item.category]
@@ -617,17 +570,6 @@ const apply = async (ctx) => {
     const themeClass = cfg.theme === 'light' ? ' dsh-tt-theme-light' : cfg.theme === 'dark' ? ' dsh-tt-theme-dark' : ''
     const accent = cfg.followAccent ? readAccent() : ''
     const hostStyle = accent ? { '--dsh-tt-accent': accent } : null
-
-    // 把解析到的 dsh 皮肤主色回传给 Host，让独立卡片用同一个强调色
-    React.useEffect(() => {
-      if (!cfg.followAccent) return
-      const m = /^#?([0-9a-fA-F]{6})$/.exec(String(accent || '').trim())
-      if (!m) return
-      const hex = '#' + m[1].toUpperCase()
-      if (String(state.config.accent || '').toUpperCase() === hex) return
-      state.config = Object.assign({}, state.config, { accent: hex })
-      api.config(state.config).catch(() => { /* ignore */ })
-    }, [accent, cfg.followAccent])
 
     function loadHistory() { api.history().then((r) => { if (r && Array.isArray(r.items)) setHistory(r.items) }).catch(() => {}) }
     function toggleHistory() { const next = !histOpen; setHistOpen(next); if (next) loadHistory() }
@@ -770,8 +712,6 @@ const apply = async (ctx) => {
       const next = Object.assign({}, cfg, {
         categories: Object.assign({}, cfg.categories),
       })
-      // 保留页面回传的强调色（由 ToastStack 依据 dsh 皮肤写入 state.config）
-      if (!next.accent && state.config.accent) next.accent = state.config.accent
       if (patch.enabled !== undefined) next.enabled = patch.enabled
       if (patch.locale !== undefined) next.locale = patch.locale
       if (patch.theme !== undefined) next.theme = patch.theme
@@ -782,7 +722,6 @@ const apply = async (ctx) => {
       if (patch.onlyOtherSessions !== undefined) next.onlyOtherSessions = patch.onlyOtherSessions
       if (patch.autoDismissMs !== undefined) next.autoDismissMs = patch.autoDismissMs
       if (patch.soundCues !== undefined) next.soundCues = patch.soundCues
-      if (patch.topmost) next.topmost = Object.assign({}, cfg.topmost, patch.topmost)
       if (patch.category) next.categories[patch.category] = patch.level
       if (patch.preset) {
         const pc = applyPreset(patch.preset)
@@ -791,37 +730,6 @@ const apply = async (ctx) => {
       state.config = next
       setCfg(next)
       api.config(next).catch(() => { /* ignore */ })
-    }
-
-    // ---------- 版本与更新 ----------
-    const [topmostMsg, setTopmostMsg] = React.useState('')
-
-    function doTopmostProbe() {
-      const mode = (cfg.topmost && cfg.topmost.mode) || 'card'
-      const fmtErr = (r, err) => {
-        const parts = []
-        if (r && r.error) parts.push(r.error)
-        if (r && r.stderr) parts.push(String(r.stderr).replace(/\s+/g, ' ').slice(0, 120))
-        if (!parts.length && err) parts.push((err && err.message) || String(err))
-        return parts.join(' · ')
-      }
-      if (mode === 'card') {
-        setTopmostMsg(cfg.locale === 'en' ? 'Showing card…' : '正在弹出卡片…')
-        api.card('probe').then((r) => {
-          if (r && r.ok) setTopmostMsg(t.cardOk)
-          else setTopmostMsg(t.cardFail + (fmtErr(r) ? '：' + fmtErr(r) : ''))
-        }).catch((err) => {
-          setTopmostMsg(t.cardFail + '：' + ((err && err.message) || String(err)))
-        })
-        return
-      }
-      setTopmostMsg(cfg.locale === 'en' ? 'Raising…' : '正在置顶…')
-      api.topmost('probe').then((r) => {
-        const ok = r && r.ok && (r.windows || 0) > 0
-        setTopmostMsg(ok ? t.topmostOk : t.topmostFail + (r && r.error ? ' · ' + r.error : ''))
-      }).catch((err) => {
-        setTopmostMsg(t.topmostFail + ' · ' + ((err && err.message) || String(err)))
-      })
     }
 
     function selectRow(label, desc, control) {
@@ -937,26 +845,7 @@ const apply = async (ctx) => {
 
       selectRow(t.taskLevel, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.categories.task, onChange: (e) => update({ category: 'task', level: e.target.value }) }, levelOpts)),
       selectRow(t.errorLevel, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.categories.error, onChange: (e) => update({ category: 'error', level: e.target.value }) }, levelOpts)),
-
-      // ---------- 应用内提示的可选呈现方式 ----------
-      selectRow(t.topmost, null, React.createElement('select', {
-        className: 'dsh-tt-select',
-        value: (cfg.topmost && cfg.topmost.mode) || 'card',
-        onChange: (e) => update({ topmost: { mode: e.target.value } }),
-      }, TOPMOST_MODES.map((m) => React.createElement('option', { key: m.id, value: m.id }, cfg.locale === 'en' ? m.en : m.zh)))),
-      React.createElement('p', { className: 'dsh-tt-hint' }, t.topmostHint),
-      ((cfg.topmost && cfg.topmost.mode) || 'card') !== 'off'
-        ? selectRow(t.topmostDuration, null, React.createElement('input', {
-          className: 'dsh-tt-input', type: 'number', min: '3', max: '120', step: '1', style: { width: '90px' },
-          value: String(Math.round((((cfg.topmost || {}).durationMs) || 0) / 1000)),
-          onChange: (e) => { const v = parseInt(e.target.value, 10); update({ topmost: { durationMs: (isNaN(v) ? 0 : v) * 1000 } }) },
-        }))
-        : null,
-      ((cfg.topmost && cfg.topmost.mode) || 'card') !== 'off'
-        ? React.createElement(React.Fragment, null,
-          React.createElement('p', { className: 'dsh-tt-hint' }, t.topmostDurationHint)
-        )
-        : null,
+      React.createElement('p', { className: 'dsh-tt-hint' }, t.dndHint),
 
       selectRow(t.viewBehavior, null, React.createElement('select', { className: 'dsh-tt-select', value: cfg.viewBehavior, onChange: (e) => update({ viewBehavior: e.target.value }) }, vbOpts)),
       Object.values(cfg.categories).includes('system') ? permissionRow : null,
@@ -973,14 +862,8 @@ const apply = async (ctx) => {
       selectRow(t.autoDismiss, null, React.createElement('input', { className: 'dsh-tt-input', type: 'number', min: '0', step: '1', value: String(cfg.autoDismissMs), style: { width: '90px' }, onChange: (e) => { const v = parseInt(e.target.value, 10); update({ autoDismissMs: isNaN(v) ? 0 : v }) } })),
       React.createElement('p', { className: 'dsh-tt-hint' }, t.autoDismissHint),
       React.createElement('div', { className: 'dsh-tt-actions-row' },
-        React.createElement('button', { className: 'dsh-tt-btn-lg', onClick: () => { sendTest() } }, t.testBtn),
-        cfg.topmost?.mode === 'card' || cfg.topmost?.mode === 'window'
-          ? React.createElement('button', { className: 'dsh-tt-btn-lg dsh-tt-btn-lg--ghost', onClick: doTopmostProbe },
-            cfg.topmost.mode === 'card' ? t.cardTest : t.topmostTest)
-          : null
+        React.createElement('button', { className: 'dsh-tt-btn-lg', onClick: () => { sendTest() } }, t.testBtn)
       ),
-      topmostMsg ? React.createElement('p', { className: 'dsh-tt-hint' }, topmostMsg) : null,
-      /* Card availability is reported by the test action; no stale update snapshot is rendered here. */
 
       // Update execution remains owned by the installed Market and Host.
       React.createElement('h3', { className: 'dsh-tt-section-title', style: { marginTop: '6px' } }, t.maintenanceSection),

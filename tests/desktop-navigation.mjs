@@ -19,10 +19,7 @@ childProcess.spawn = (file, args) => {
   child.stderr = new EventEmitter()
   child.kill = () => { child.killed = true; return true }
   launches.push({ file, args, child })
-  queueMicrotask(() => {
-    if (file === 'powershell') child.stdout.emit('data', '{"stage":"shown"}\n')
-    else child.emit('exit', 0)
-  })
+  queueMicrotask(() => child.emit('exit', 0))
   return child
 }
 syncBuiltinESMExports()
@@ -69,32 +66,25 @@ try {
   assert.equal(accepted.value.ok, true, 'Desktop-proxied loopback request without Origin must activate')
   assert.equal(launches.at(-1).file, process.env.DSH_NODE_EXECUTABLE)
   assert.deepEqual(launches.at(-1).args, ['dsh://open'])
-  const deprecated = await call('card-action', { id: 'forged', action: 'view' }, { 'x-dsh-task-toast': 'card-action' })
-  assert.equal(deprecated.code, 410, 'native card HTTP callbacks are retired after admission')
-  await call('config', { config: { topmost: { mode: 'card' }, categories: { task: 'app', error: 'off' } } })
-  const test = await call('test', { sessionId: 'card-target' })
-  assert.equal(test.value.carded, true)
-  const card = launches.find((entry) => entry.file === 'powershell')
-  assert.ok(card, 'the native card child was started')
-  assert.equal(card.args.includes('-SessionId'), false, 'session targets remain in the Host process')
-  assert.equal(card.args.includes('-CallbackUrl'), false, 'native cards receive no loopback HTTP callback')
+  for (const retired of ['card-action', 'card', 'topmost']) {
+    assert.equal(routes.has('/dsh-task-toast/' + retired), false, 'standalone card and window-raise routes are removed: ' + retired)
+  }
+  const legacy = await call('config', { config: { topmost: { mode: 'card' }, accent: '#123456', categories: { task: 'app', error: 'app' } } })
+  assert.deepEqual(legacy.value.config.categories, { task: 'system', error: 'system', update: 'off' }, 'legacy in-app levels migrate to system notifications')
+  assert.equal('topmost' in legacy.value.config, false)
+  assert.equal('accent' in legacy.value.config, false)
+  const launchesBeforeTest = launches.length
+  const test = await call('test', { sessionId: 'notification-target' })
+  assert.deepEqual(test.value, { ok: true, mode: 'system', queued: true })
   const poll = response()
-  const waiting = routes.get('/dsh-task-toast/poll').handler(request('GET', '/dsh-task-toast/poll?since=1'), poll)
-  let pollResolved = false
-  const pollCompletion = poll.completion.then((value) => { pollResolved = true; return value })
-  card.child.stdout.emit('data', '{"type":"card-action","action":')
-  await Promise.resolve()
-  assert.equal(pollResolved, false, 'a partial JSON line must not trigger a card action')
-  card.child.stdout.emit('data', '"spoof","sessionId":"forged-session"}\n{"type":"card-action","action":"view","sessionId":"forged-session"}\n{"type":"card-action","action":"later"}\n')
-  const result = await pollCompletion
-  await waiting
-  assert.ok(Array.isArray(result.items), 'waiting Client requires an array, not a single item')
-  assert.equal(result.items[0].kind, 'card-view')
-  assert.equal(result.items[0].sessionId, 'card-target')
-  assert.equal(result.items[0].activation.ok, true)
-  for (const stop of disposers) stop()
-  assert.equal(card.child.killed, true, 'disposing Host must also close a card after its shown event')
-  console.log('PASS Host navigation: DSH route admission, deprecated callback rejection, split/chained pipe actions, trusted target and card cleanup')
+  routes.get('/dsh-task-toast/poll').handler(request('GET', '/dsh-task-toast/poll?since=0'), poll)
+  await poll.completion
+  const queued = poll.value.items.at(-1)
+  assert.equal(queued.delivery, 'system', 'test notifications use the real system-notification path')
+  assert.equal(queued.sessionId, 'notification-target')
+  assert.equal(launches.length, launchesBeforeTest, 'delivering a notification starts no child process')
+  assert.ok(launches.every((entry) => entry.file === process.env.DSH_NODE_EXECUTABLE), 'only Desktop activation may start a process')
+  console.log('PASS Host navigation: DSH route admission, retired card routes, legacy migration, system-only delivery without child processes')
 } finally {
   for (const stop of disposers) stop()
   childProcess.spawn = originalSpawn

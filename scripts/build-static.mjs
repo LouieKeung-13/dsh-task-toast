@@ -82,26 +82,4 @@ try {
   process.exit(1)
 }
 
-
-for (const rel of ['scripts/topmost.ps1', 'scripts/card.ps1']) {
-  const p = join(root, rel)
-  let buf = readFileSync(p)
-  // 去 BOM → 统一 CRLF → 加回 BOM
-  let txt = buf.toString('utf8').replace(/^\uFEFF/, '')
-  txt = txt.replace(/\r?\n/g, '\r\n')
-  const out = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(txt, 'utf8')])
-  if (!buf.equals(out)) {
-    writeFileSync(p, out)
-    console.log('[build-static] ' + rel + ' 已规范为 CRLF + UTF-8 BOM（PS 5.1 兼容）')
-  }
-  // 断言：脚本内不得出现非 ASCII 的可执行内容（注释也要清干净，避免误解）
-  const nonAscii = txt.split('\n')
-    .map((l, i) => [i + 1, l])
-    .filter(([, l]) => /[^\x00-\x7F]/.test(l))
-  if (nonAscii.length) {
-    console.warn('[build-static] ' + rel + ' 仍含 ' + nonAscii.length + ' 行非 ASCII：')
-    nonAscii.slice(0, 5).forEach(([n, l]) => console.warn('   ' + n + ': ' + l.trim().slice(0, 90)))
-  }
-}
-
 console.log('[build-static] 完成：lib/{config.js, index.js, client.js}')

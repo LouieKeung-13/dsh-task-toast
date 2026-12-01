@@ -2,18 +2,17 @@
 
 [简体中文](README.zh.md)
 
-Task-completion notifications for [DeepSeek Harness](https://www.deepseek.com/harness/). Get a concise result preview and open the conversation that produced it, even when the Windows Desktop window is minimized or hidden in the system tray.
+Task-completion notifications for [DeepSeek Harness](https://www.deepseek.com/harness/) (DSH). When a task finishes, the plugin sends one system notification with an optional result preview. Clicking it brings the DSH window to the front and opens the conversation that produced the result, including when DSH is minimized or hidden in the tray.
 
 ## Features
 
-- **System notifications** on supported Windows and macOS clients, with an in-app fallback when delivery is unavailable. Task-completion alerts use the selected cue when it plays; otherwise the OS alert sound is allowed. Error alerts keep the OS default sound.
-- **Result previews** of up to 240 characters. Click a notification to open its source conversation; on Windows Desktop, a minimized or tray-hidden window is restored first.
-- **In-app toasts** with View result, Later and Dismiss actions, plus local notification history.
-- **Optional Soft and Clear sounds**. Selecting a sound previews it. If background audio is suspended, the plugin attempts to resume it; when it cannot, system notifications retain the OS notification sound instead of being silent.
-- **Focus-aware delivery** that avoids interrupting a conversation currently being viewed while it is running.
-- **Bilingual settings** (English and Simplified Chinese), themes, placement and dismissal controls.
-- **Multiple task sources** including agents, workflows, background jobs and top-level sessions.
-- **Updates managed by dshmarket**; the plugin does not overwrite installed files or run a package manager itself.
+- **System notifications only** on Windows and macOS. The plugin no longer opens a standalone card window and does not run PowerShell or shell scripts. When system notifications are unavailable, the prompt appears inside the DSH window instead.
+- **Click to return to the source conversation.** On Windows and macOS Desktop, the main DSH window is restored, shown and focused before the conversation opens.
+- **Result previews** of up to 240 characters of plain text. Previews can be turned off.
+- **Optional Soft and Clear sounds**, synthesized locally. Task-completion alerts use the selected cue when it plays; otherwise the OS alert sound is allowed. Error alerts keep the OS default sound.
+- **Focus-aware delivery** that does not interrupt a running conversation you are viewing.
+- **Notification history and bilingual settings** (English and Simplified Chinese), with themes and per-source task options.
+- **Updates managed by dshmarket.** The plugin does not overwrite installed files or run a package manager itself.
 
 ## Install
 
@@ -33,80 +32,107 @@ Install and enable the plugin. The package includes prebuilt Host and Client fil
 dsh plugin --profile web add github:LouieKeung-13/dsh-task-toast
 ```
 
-Use the target profile name in place of `web` where needed. The Desktop profile is managed by the Desktop app.
+Replace `web` with the target profile if needed. The desktop profile is managed by the DSH Desktop app.
 
 ## Updates
 
-The only intended marketplace channel is **dshmarket**. Market listing requires a separate catalog review; once listed, manage it through **Plugins → Plugin Market → Installed**. Automatic update checks can remind you about updates, but do not install them silently. A direct GitHub installation does not automatically switch to a market-managed installation source.
+**dshmarket** is the only marketplace channel. Marketplace listing requires a separate catalog review; once listed, manage updates in **Plugins → Plugin market → Installed**. Automatic marketplace checks only notify you and never install silently. A copy installed directly from GitHub does not become a marketplace installation.
 
-The updater and plugin-source changes are applied by DSH's existing Host/Client reload mechanisms when the Host reports that they applied. Follow the Host result if it asks you to refresh the page or restart DSH. The first migration from a pre-lifecycle-cleanup build still requires one complete restart to clear stale routes left by that older process.
+After the Host reports a successful update, the plugin reloads through DSH's existing Host/Client reload mechanism. Refresh or restart if the Host asks you to. After upgrading from an older build that had the standalone card, fully quit and restart DSH once.
 
 ## Quick start
 
 1. Open **Settings → Task notifications** and enable the plugin.
-2. Set **Task completed** to **System notification** and allow notification permission when prompted.
-3. Leave **Show result summary** enabled for a short result preview. Disable it if task output may contain sensitive information; the OS may show notification text on the lock screen.
-4. Choose **Soft** or **Clear** under **Task completion sound**. Selecting a cue previews it; the Preview button can replay it.
-5. Use a real background task to check result previews and session navigation end to end. The test notification contains no real task result.
+2. Make sure **Task completed** is set to **System notification**, and allow DSH to send notifications when the OS asks.
+3. Keep **Show result summary** on for a short preview. Turn it off for sensitive work, because the OS may show notification text on the lock screen.
+4. Optionally pick **Soft** or **Clear** under **Task completion sound**. Selecting a sound previews it.
+5. Open an existing conversation, then go to Settings and click **Send test notification**. Minimize DSH, click the notification, and check that DSH comes back to the front with that conversation open.
 
-The selected sound cue is remembered in browser storage. Other notification settings and queues are held by the running Host process; after fully exiting DSH, check and set them again.
+The selected sound is stored in the current browser storage. Other notification settings and the queue live in the running Host process, so check them again after fully quitting DSH.
 
 ## Notification behavior
 
 | Setting | Behavior |
 | --- | --- |
-| **System notification** | Sends one OS notification. A denied permission, unsupported API or delivery failure falls back to one in-app toast. If the selected Web Audio cue cannot resume, the OS notification is allowed to use its own sound. |
-| **In-app toast** | Shows the result and View result, Later and Dismiss actions inside DSH. |
-| **Off** | Suppresses that notification category. |
-| **Show result summary** | Uses plain assistant text from the latest answered user turn. Reasoning, tool-call/result content and older turns are excluded. |
-| **Task completion sound** | Off, Soft or Clear. Sounds are synthesized locally. The selected cue is previewed on selection and retried when a task notification arrives; audio policies may prevent Web Audio in a background renderer. |
+| **System notification** | Sends one OS notification. If permission is denied, the API is unavailable or delivery fails, a prompt appears inside the DSH window with View, Later and Dismiss actions. |
+| **Off** | Turns the category off. |
+| **Show result summary** | Uses ordinary assistant text from the latest answered user turn. Reasoning, tool calls, tool results and older turns are excluded. |
+| **Task completion sound** | Off, Soft or Clear, synthesized locally. Background audio policies can block Web Audio; system notifications then use the OS alert sound. |
 
-System notifications and standalone cards are optional alternatives. A category set to System notification does not also launch a card. In-app presentation (optional) affects only categories set to In-app toast. If all you need is a task-completion banner, keep Task completed set to System notification and leave in-app presentation Off. Cards are useful for their View, Later and Dismiss actions.
+The old **In-app** level migrates to **System notification** automatically. The standalone card and window-raise settings have been removed, and no manual cleanup is needed after upgrading.
 
-A system banner contains a short plain-text preview, not the full transcript. The body is capped at 240 characters including the completion text. The plugin does not render HTML or execute result content. OS notification display, sound and retention are controlled by the client and operating system.
+System notifications carry a plain-text preview, not the full conversation. The plugin never renders HTML or executes result content. Banner duration, sound and notification-center retention are controlled by the OS. System notifications do not stay on top of other windows; to make banners more noticeable, adjust the OS settings:
 
-When a notification is generated for a conversation that is being viewed while it is still running, it is recorded in history without interrupting the user. Such suppressed notifications are not automatically replayed later.
+- **Windows**: **Settings → System → Notifications → DeepSeek Harness**, turn on **Show notification banners** and **Show notifications in notification center**.
+- **macOS**: **System Settings → Notifications → DeepSeek Harness**, set the alert style to **Alerts** so banners stay until you dismiss them.
 
-On Windows Desktop, clicking a system notification or the View action on a floating card asks DSH to restore/show/focus its main window before selecting the notification's source session. DSH must still be running in the background; this does not relaunch a fully exited application. Other hosts use their own window and focus behavior.
+While a conversation is running and you are viewing it, its completion notification is recorded in history only. It does not interrupt you and is not shown later.
+
+## Do Not Disturb, Focus and full screen
+
+During Windows Do Not Disturb, macOS Focus or a full-screen app, the OS sends notifications straight to the notification center without a banner. To let them through, allow DeepSeek Harness:
+
+- **Windows 11**: **Settings → System → Notifications → Set priority notifications → Add apps**, then choose DeepSeek Harness.
+- **macOS**: **System Settings → Focus →** (the Focus you use) **→ Allowed Apps → Add**, then choose DeepSeek Harness.
+
+The same hint appears in Settings below the **Error** option.
+
+## Clicking a notification
+
+| Platform | Behavior |
+| --- | --- |
+| **Windows Desktop** | Uses DSH's own single-instance entry to restore, show and focus the main window, then opens the source conversation. Works when DSH is minimized or hidden in the tray. |
+| **macOS Desktop** | Runs the system `/usr/bin/open dsh://open`; DSH's link handler restores and focuses the main window, then the source conversation opens. |
+| **Web** | The browser tries to focus the tab, then the plugin opens the source conversation. Whether the tab comes to the front depends on the browser. |
+
+DSH must still be running in the background; a notification click does not relaunch a DSH that has fully quit. Local subagent notifications also keep a verified direct-parent address, so they open even when the subagent list has not loaded in the Client.
+
+## macOS support
+
+The macOS build has not been tested on a real Mac. The code follows DSH's macOS interfaces, but notification display, sound and click-to-conversation have not been verified on hardware.
+
+If something goes wrong on a Mac, email **markdlouis1995@gmail.com** or open a [GitHub issue](https://github.com/LouieKeung-13/dsh-task-toast/issues). Please include:
+
+- macOS version and chip (Apple silicon or Intel);
+- DSH version, and whether you use Desktop or Web;
+- What happens: no notification, no sound, DSH does not come to the front, or the conversation does not open;
+- A screenshot of **System Settings → Notifications → DeepSeek Harness**;
+- Whether a Focus mode was on;
+- Lines containing `[dsh-task-toast]` from the DSH log or the developer-tools console.
 
 ## Settings
 
-- **Task completed / Error** — Off, In-app toast or System notification per category.
-- **View result** — navigate to the source session or expand the in-app toast.
-- **Show result summary** and **Only other sessions** — control preview content and focused-session filtering.
-- **Task completion sound** — Off, Soft or Clear, with Preview and Mute controls.
-- **In-app presentation (optional)** — a floating card or window helper for in-app categories; it does not add a second alert to the system notification channel.
-- **Appearance and history** — position, theme, language, auto-dismiss and a local notification history. Static Desktop Host history keeps at most 200 entries; dynamic-plugin history is in memory.
+- **Task completed / Error**: choose Off or System notification for each.
+- **View result**: jump to the source conversation, or expand it inside the in-window prompt.
+- **Show result summary / Only other sessions**: control previews and foreground filtering.
+- **Task completion sound**: Off, Soft or Clear, with preview.
+- **In-window prompt position / auto-dismiss**: apply only to the in-window prompt shown when system notifications are unavailable.
+- **Appearance and history**: theme, language and notification history. The desktop static Host keeps up to 200 entries locally; dynamic plugin history is memory-only.
 
 ## Troubleshooting
 
-### The settings panel goes blank after selecting a floating card
+### No notifications
 
-The Settings render no longer reads a stale update-state object when Card is selected. The Settings panel must remain renderable when Card, Window or Off is selected. If an older Client is still cached, follow the Host activation result and refresh or restart as requested.
+- Check the category switches and the Host status in Settings.
+- Check that the OS allows DeepSeek Harness to send notifications and that Do Not Disturb or Focus is not hiding them.
+- Look for `[dsh-task-toast]` / `[task-toast]` errors in the DSH log or the Client console.
 
-### A task notification has no sound
+### Task notifications are silent
 
-- Selecting Soft or Clear previews the cue. If preview fails, check the DSH audio output and try Preview while the application is foregrounded.
-- An operating system or browser may suspend background Web Audio. The plugin tries to resume the unlocked context at task completion. If that fails on the System notification channel, it permits the OS notification sound as a fallback; that fallback uses the OS-selected sound, not the custom cue.
-- The System channel must have notification permission. OS Focus Assist / Do Not Disturb and per-app sound settings also apply.
-- For an In-app toast, an OS sound fallback is not available; return DSH to the foreground and use Preview to re-enable audio.
+- Selecting **Soft** or **Clear** should play a preview immediately. If it does not, check DSH audio output and click **Preview** while DSH is in the foreground.
+- Background Web Audio may be suspended. The plugin tries to resume it when a task arrives; if that fails, system notifications use the OS alert sound, which follows your OS settings.
+- Check the OS notification sound and the per-app notification sound settings.
 
-### Clicking a system notification does not open the conversation
+### Clicking a notification does not open the conversation
 
-Keep DSH running and test a fresh notification created by the current page. Windows Desktop uses DSH’s own activation entry before opening the captured source session. Local subagent notifications also retain the verified direct-parent address, so a child can open before its catalog has been loaded.
+Keep DSH running in the background and test with a notification created by the current page. Notifications left over from before a restart, refresh or update are not valid tests; a plugin reload closes the notifications it owns and disables old callbacks.
 
-Notifications left over from before a restart, page refresh or update are not a navigation acceptance test. Plugin unload closes its owned notifications and disables old callbacks. A notification cannot relaunch a fully exited application and recover its source conversation.
-
-A test sent without a previously selected conversation has no navigation target; the UI explains that limitation. Select an existing conversation before opening Settings to send a navigation test, then check both minimized and tray-hidden states. Automated regressions do not replace clicking a real Windows notification.
-
-### No notification arrives
-
-Check the category level, the Host status in Settings and the operating-system notification permissions. Inspect the DSH process log and Client console for `[dsh-task-toast]` or `[task-toast]` errors.
+**Send test notification** needs a source conversation to test navigation. If no conversation was open before you entered Settings, the page tells you the test has no navigation target.
 
 ## Uninstall
 
-- **DSH Desktop:** use **Plugins → Installed plugins**.
-- **DSH Web profile:**
+- **DSH Desktop**: uninstall from **Plugins → Installed plugins**.
+- **DSH Web profile**:
 
   ```sh
   dsh plugin --profile web remove dsh-task-toast
@@ -114,11 +140,11 @@ Check the category level, the Host status in Settings and the operating-system n
 
 ## HTTP access control
 
-All HTTP routes use the DSH Connection access check to reject untrusted origins and unauthenticated requests. Requests fail closed if that check is unavailable. Windows card buttons report actions through the Host-owned child process instead of an unauthenticated loopback HTTP callback.
+Every HTTP route uses the DSH Connection access check and rejects untrusted origins and unauthenticated requests. Requests are refused when the check cannot run.
 
 ## Development
 
-Requirements: Node.js 18 or newer.
+Requires Node.js 18 or later.
 
 ```sh
 npm run build
@@ -126,7 +152,7 @@ npm test
 node tests/stress-host.mjs
 ```
 
-`lib/` contains the static installable build and `dynamic/` the dynamic fallback. Rebuild generated artifacts after changing source. Do not edit an installed DSH profile directly during development.
+`lib/` is the static release build and `dynamic/` is the dynamic fallback build. Rebuild after changing sources. Do not edit an installed DSH profile directly during development.
 
 ## License
 

@@ -7,9 +7,7 @@
 //   4) 同会话 60s 窗口内的连续通知被合并（groupCount > 1），抑制刷屏；
 //   5) 吞吐：4000 事件在合理时间内完成。
 //
-// 说明：topmost.mode 设为 'off'，因此 pushItem 只走应用内队列，不会真的弹出
-// WinForms/osascript 窗口（压测不应产生真实 UI）。卡片自动关闭的修复靠
-// card.ps1 单元测试与真机验证，不在本进程验证。
+// 说明：Host 只把系统通知放进 Client 队列，不启动任何子进程，压测不会产生真实 UI。
 
 import { mkdirSync } from 'node:fs'
 import os from 'node:os'
@@ -74,7 +72,7 @@ hostMod.default.apply(ctx)
 
 // 4) 配置：关闭卡片（off）、关闭更新检查，避免任何真实进程/网络
 callPost('/dsh-task-toast/config', {
-  config: { ...normalizeConfig(DEFAULT_CONFIG), topmost: { mode: 'off' }, categories: { task: 'app', error: 'off', update: 'off' }, checkUpdate: false },
+  config: { ...normalizeConfig(DEFAULT_CONFIG), categories: { task: 'system', error: 'off', update: 'off' }, checkUpdate: false },
 })
 
 const fire = onHandlers.get('subagent/end')

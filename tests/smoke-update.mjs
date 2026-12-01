@@ -10,8 +10,7 @@
 //
 // 用法：node tests/smoke-update.mjs
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -113,20 +112,20 @@ const expected = [
   '/dsh-task-toast/version',
   '/dsh-task-toast/check-update',
   '/dsh-task-toast/update',
-  '/dsh-task-toast/topmost',
-  '/dsh-task-toast/card',
-  '/dsh-task-toast/card-action',
   '/dsh-task-toast/history',
   '/dsh-task-toast/history/clear',
 ]
 for (const p of expected) assert.ok(ctx.routes[p], '缺少路由 ' + p)
+for (const retired of ['/dsh-task-toast/topmost', '/dsh-task-toast/card', '/dsh-task-toast/card-action']) {
+  assert.equal(ctx.routes[retired], undefined, '独立卡片与抬起窗口路由应已移除：' + retired)
+}
+assert.equal(Object.keys(ctx.routes).length, expected.length, '不应注册额外路由')
 console.log('✓ 路由注册完整（' + expected.length + ' 条）')
 
-// 测试期间关闭应用外呈现（mode=off）：避免自动检查推送通知时真的弹卡片 / 抬窗口
-const reqCfg = makeReq('POST', '/dsh-task-toast/config', JSON.stringify({ config: { topmost: { mode: 'off' }, categories: { task: 'app', error: 'off', update: 'app' } } }))
+const reqCfg = makeReq('POST', '/dsh-task-toast/config', JSON.stringify({ config: { categories: { task: 'system', error: 'off', update: 'off' } } }))
 const resCfg = makeRes()
 await ctx.routes['/dsh-task-toast/config'].handler(reqCfg, resCfg)
-assert.equal(JSON.parse(resCfg._r.body).config.topmost.mode, 'off', '测试前置：应用外呈现应已关闭')
+assert.equal(JSON.parse(resCfg._r.body).config.categories.task, 'system', '测试前置：任务通知走系统通知')
 
 // ================= 2) 本地版本 =================
 const PKG_VERSION = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
@@ -146,75 +145,33 @@ for (const path of ['/dsh-task-toast/check-update', '/dsh-task-toast/update']) {
 assert.deepEqual(requests, [], 'plugin-owned updater must not contact upstream sources')
 console.log('✓ Updates are delegated to dshmarket; old updater endpoints refuse mutation')
 
-// ================= 6) 呈现方式 / 置顶 / 卡片（不触发真实窗口操作） =================
-const { normalizeConfig, DEFAULT_CONFIG } = await import(pathToFileURL(join(root, 'lib/config.js')).href)
-assert.deepEqual(normalizeConfig({}).topmost, DEFAULT_CONFIG.topmost, 'topmost 默认值应被补齐')
-assert.equal(normalizeConfig({}).topmost.mode, 'off', '默认应关闭独立卡片与窗口诊断')
+// ================= 6) 只保留系统通知：级别、迁移与测试通知 =================
+const { normalizeConfig, LEVEL_IDS, applyPreset } = await import(pathToFileURL(join(root, 'lib/config.js')).href)
+assert.deepEqual(LEVEL_IDS, ['off', 'system'], '通知级别只保留关闭与系统通知')
 assert.equal(normalizeConfig({}).categories.task, 'system', '默认任务通知应使用系统通知')
-assert.equal(normalizeConfig({ topmost: { alsoSystemToast: true }, categories: { task: 'app' } }).categories.task, 'system',
-  '旧版同时通知配置应迁移成单一系统通知')
-assert.equal(normalizeConfig({ topmost: { alsoSystemToast: false }, categories: { task: 'app' } }).categories.task, 'app',
-  '旧版关闭同时通知时应保留应用内通知选择')
-assert.equal(normalizeConfig({ categories: { task: 'app' } }).categories.task, 'app', '显式应用内通知选择应保留')
-assert.equal(normalizeConfig({}).topmost.alsoSystemToast, undefined, '归一化配置不应再暴露双发开关')
-const { applyPreset } = await import(pathToFileURL(join(root, 'lib/config.js')).href)
-assert.deepEqual(applyPreset('important'), { task: 'system', error: 'app', update: 'off' }, '仅重要预设应把任务放入系统通知')
-assert.equal(normalizeConfig({ topmost: { mode: 'window' } }).topmost.mode, 'window')
-assert.equal(normalizeConfig({ topmost: { enabled: false } }).topmost.mode, 'off', '旧配置 enabled=false 应映射为 off')
-assert.equal(normalizeConfig({ topmost: { mode: 'bogus' } }).topmost.mode, 'off', '非法 mode 应回落为应用内模式')
-assert.equal(normalizeConfig({ topmost: { durationMs: 999999 } }).topmost.durationMs, 120000, 'durationMs 应被 clamp 到 120s')
-assert.equal(normalizeConfig({ topmost: { durationMs: -5 } }).topmost.durationMs, 0)
-assert.equal(normalizeConfig({ accent: '#ff0000' }).accent, '#ff0000')
-assert.equal(normalizeConfig({ accent: 'red!' }).accent, '', '非法强调色应被清空')
+assert.equal(normalizeConfig({}).categories.error, 'off', '错误通知默认关闭')
+assert.deepEqual(normalizeConfig({ categories: { task: 'app', error: 'app', update: 'app' } }).categories, { task: 'system', error: 'system', update: 'system' },
+  '旧版应用内提示应迁移为系统通知')
+assert.deepEqual(normalizeConfig({ categories: { task: 'off', error: 'bogus' } }).categories, { task: 'off', error: 'off', update: 'off' })
+const legacy = normalizeConfig({ topmost: { mode: 'card', alsoSystemToast: true, durationMs: 5000 }, accent: '#ff0000', categories: { task: 'app' } })
+assert.equal('topmost' in legacy, false, '归一化配置不再输出独立卡片 / 抬起窗口设置')
+assert.equal('accent' in legacy, false, '归一化配置不再输出卡片强调色')
+assert.equal(legacy.categories.task, 'system')
+assert.deepEqual(applyPreset('important'), { task: 'system', error: 'system', update: 'off' }, '仅重要预设：任务与错误走系统通知')
+assert.deepEqual(applyPreset('all'), { task: 'system', error: 'system', update: 'system' })
 
 // system test is queue-only: Host must not invoke a PowerShell system-alert helper.
-const reqSystemCfg = makeReq('POST', '/dsh-task-toast/config', JSON.stringify({ config: { topmost: { mode: 'off' }, categories: { task: 'system', error: 'off', update: 'off' } } }))
-const resSystemCfg = makeRes()
-await ctx.routes['/dsh-task-toast/config'].handler(reqSystemCfg, resSystemCfg)
-const systemCfg = JSON.parse(resSystemCfg._r.body)
-assert.equal(systemCfg.config.categories.task, 'system')
 const systemTest = await callRoute(ctx.routes, '/dsh-task-toast/test', 'POST')
 assert.deepEqual(systemTest, { ok: true, mode: 'system', queued: true }, 'system /test should queue without an OS alert')
 const systemPoll = await callRoute(ctx.routes, '/dsh-task-toast/poll', 'GET', '/dsh-task-toast/poll?since=0')
 const systemItem = (systemPoll.items || []).find((item) => item.category === 'test')
 assert.ok(systemItem, 'system /test item should be pollable')
 assert.equal(systemItem.delivery, 'system', 'system /test item should preserve its system delivery level')
-
-// Restore an app-only config before the legacy explicit card route checks.
-const reqAppCfg = makeReq('POST', '/dsh-task-toast/config', JSON.stringify({ config: { topmost: { mode: 'off' }, categories: { task: 'app', error: 'off', update: 'off' } } }))
-const resAppCfg = makeRes()
-await ctx.routes['/dsh-task-toast/config'].handler(reqAppCfg, resAppCfg)
-assert.equal(JSON.parse(resAppCfg._r.body).config.categories.task, 'app')
-
-// 用 action=restore 调用（不触发真实窗口置顶，避免影响正在使用的桌面）
-const reqT = makeReq('POST', '/dsh-task-toast/topmost', JSON.stringify({ action: 'restore' }))
-const resT = makeRes()
-await ctx.routes['/dsh-task-toast/topmost'].handler(reqT, resT)
-const r0 = JSON.parse(resT._r.body)
-assert.equal(r0.ok, true)
-console.log('✓ 呈现方式归一化正确（card / window / off），/topmost 路由可用')
-
-// /card 只测 close-all，绝不真的弹窗
-const reqC = makeReq('POST', '/dsh-task-toast/card', JSON.stringify({ action: 'close-all' }))
-const resC = makeRes()
-await ctx.routes['/dsh-task-toast/card'].handler(reqC, resC)
-assert.equal(JSON.parse(resC._r.body).ok, true)
-console.log('✓ /card close-all 可用（未弹出任何窗口）')
-
-// Deprecated native callbacks are retired; the route requires authentication and does not parse a body.
-const reqA = makeReq('POST', '/dsh-task-toast/card-action', JSON.stringify({ id: '999', action: 'ignore' }))
-const resA = makeRes()
-await ctx.routes['/dsh-task-toast/card-action'].handler(reqA, resA)
-assert.equal(resA._r.code, 410)
-assert.equal(JSON.parse(resA._r.body).error, 'deprecated-action-channel')
-console.log('✓ /card-action is authenticated and deprecated')
-
-// 卡片模式下 /test 会真的 spawn 窗口 —— 这里 mode=off，只校验返回值语义
-const rt = await callRoute(ctx.routes, '/dsh-task-toast/test', 'POST')
-assert.equal(rt.ok, true)
-assert.equal(rt.mode, 'off')
-assert.equal(rt.carded, false, 'mode=off 时不应弹卡片')
-console.log('✓ /test 在 off 模式下不入卡片队列')
+const offCfg = makeReq('POST', '/dsh-task-toast/config', JSON.stringify({ config: { categories: { task: 'off', error: 'off', update: 'off' } } }))
+await ctx.routes['/dsh-task-toast/config'].handler(offCfg, makeRes())
+const offTest = await callRoute(ctx.routes, '/dsh-task-toast/test', 'POST')
+assert.deepEqual(offTest, { ok: true, mode: 'system', queued: true }, '测试按钮始终走真实系统通知链路')
+console.log('✓ 只保留系统通知：级别、旧配置迁移、测试通知')
 
 // ================= 7) dispose 清理 =================
 for (const d of ctx.disposers) { try { d() } catch (e) { /* ignore */ } }
@@ -295,45 +252,12 @@ assert.deepEqual(exported.inject, ['slots', 'sessions', 'timer', 'uiWorkspace'])
 assert.equal(typeof exported.apply, 'function')
 console.log('✓ client bundle 导出 apply / inject 正确')
 
-// ================= 9) PowerShell 脚本的编码与换行 =================
-// · CRLF —— PS 5.1 的 here-string 在 LF-only 文件里解析错位 → 卡片进程秒退
-// · BOM  —— PS 5.1 无 BOM 时按 ANSI(GBK) 解码 → 脚本内中文字面量变乱码
-// · 纯 ASCII —— 纵深防御：脚本里不放任何非 ASCII 字符，中文一律走命令行参数
-for (const rel of ['scripts/card.ps1', 'scripts/topmost.ps1']) {
-  const buf = readFileSync(join(root, rel))
-  assert.ok(buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF, rel + ' 缺少 UTF-8 BOM（PS 5.1 会按 GBK 解码）')
-  const text = buf.toString('utf8').replace(/^\uFEFF/, '')
-  const bare = (text.match(/(?<!\r)\n/g) || []).length
-  assert.equal(bare, 0, rel + ' 存在 LF-only 换行（here-string 会解析错位）')
-  const nonAscii = text.split('\n').filter((l) => /[^\x00-\x7F]/.test(l))
-  assert.equal(nonAscii.length, 0, rel + ' 含非 ASCII 字符（会乱码）：' + nonAscii.slice(0, 3).join(' | '))
-}
-console.log('✓ ps1 脚本：CRLF + UTF-8 BOM + 纯 ASCII')
-if (process.platform === 'win32') {
-  for (const rel of ['scripts/card.ps1', 'scripts/topmost.ps1']) {
-    const file = join(root, rel).replace(/'/g, "''")
-    const command = '$tokens=$null; $errors=$null; [System.Management.Automation.Language.Parser]::ParseFile(\'' + file + '\', [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count) { $errors | ForEach-Object { [Console]::Error.WriteLine($_) }; exit 1 }'
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { stdio: 'pipe' })
-  }
-  console.log('✓ Windows PowerShell scripts parse successfully')
-}
+// ================= 9) 不再分发卡片 / 置顶脚本 =================
+const shippedScripts = readdirSync(join(root, 'scripts')).sort()
+assert.deepEqual(shippedScripts, ['build-dynamic.mjs', 'build-static.mjs'], '插件包不应再包含 PowerShell / shell 卡片脚本')
 const hostSrc = readFileSync(join(root, 'src', 'static', 'host.js'), 'utf8')
 assert.doesNotMatch(hostSrc, /notify-windows\.ps1|ToastNotificationManager/, 'Host 不应再包含旧版 PowerShell 系统通知发送链路')
-console.log('✓ Host 使用跨平台 Client 通知通道，不启动旧系统通知脚本')
-
-// ================= 10) 卡片按钮文案必须走命令行参数 =================
-// 内嵌 C# 里若出现中文字面量，PS 5.1 会解码错乱 → 按钮显示为乱码。
-const cardPs = readFileSync(join(root, 'scripts', 'card.ps1'), 'utf8')
-assert.equal(/ToastOnly|\$Toast\b/.test(cardPs), false, '卡片脚本不应再负责 Windows 系统通知')
-const csharp = cardPs.slice(cardPs.indexOf("$src = @'"), cardPs.indexOf("'@"))
-assert.ok(csharp, '未能提取内嵌 C# 源码')
-assert.equal(/[一-鿿]/.test(csharp), false, '内嵌 C# 仍含中文字面量')
-assert.ok(cardPs.includes('$BtnView'), 'card.ps1 缺少 -BtnView 参数')
-assert.equal(hostSrc.includes('alsoSystemToast'), false, 'Host 呈现路径不应保留双发开关')
-assert.ok(hostSrc.includes("'-BtnView'"), 'host 未传 -BtnView')
-assert.ok(hostSrc.includes("'-BtnLater'"), 'host 未传 -BtnLater')
-assert.ok(hostSrc.includes("'-BtnIgnore'"), 'host 未传 -BtnIgnore')
-assert.ok(/viewResult:\s*'查看结果'/.test(hostSrc), 'host I18N 缺少中文按钮文案')
-console.log('✓ 卡片按钮文案走命令行参数（Unicode 安全）')
+assert.doesNotMatch(hostSrc, /node:child_process|powershell|card\.ps1|card-mac\.sh|topmost\.ps1|osascript/, 'Host 不应再启动卡片或置顶子进程')
+console.log('✓ 不再分发卡片 / 置顶脚本；Host 不启动通知子进程')
 
 console.log('\n全部冒烟测试通过 ✅')

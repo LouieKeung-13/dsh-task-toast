@@ -145,7 +145,7 @@ export default {
         replaceSeq: replaceSeq,
         groupCount: groupCount,
       }
-      if (level === 'system') item.delivery = 'system'
+      item.delivery = 'system'
       if (!replaceSeq) groupBuf.set(key, { seq: item.seq, at: now, count: 1 })
       else if (groupBuf.size > 200) {
         for (const [k, v] of groupBuf) if (now - v.at > GROUP_WINDOW_MS) groupBuf.delete(k)
@@ -325,7 +325,6 @@ export default {
 
     harness.handle('tt/test', (args) => {
       const t = i18n(config)
-      const system = config.categories.task === 'system'
       const sessionId = args && typeof args.sessionId === 'string' && args.sessionId.length <= 200
         ? args.sessionId || null
         : null
@@ -335,8 +334,8 @@ export default {
         sessionId: sessionId,
         title: t.testTitle,
         body: sessionId ? t.testBody : t.testNoSession,
+        delivery: 'system',
       }
-      if (system) item.delivery = 'system'
       queue.push(item)
       if (queue.length > MAX_QUEUE) queue.shift()
       while (waiters.length) {
@@ -344,7 +343,7 @@ export default {
         try { if (w.dispose) w.dispose() } catch (e) { /* ignore */ }
         try { w.resolve({ items: [item], seq: seq }) } catch (e) { /* ignore */ }
       }
-      return system ? { ok: true, mode: 'system', queued: true } : { ok: true }
+      return { ok: true, mode: 'system', queued: true }
     })
 
     // 通知中心：拉取 / 清空历史（持久化于本地文件，重启不丢）

@@ -58,13 +58,12 @@ const methods = new Map([
   ['/dsh-task-toast/activate', 'POST'], ['/dsh-task-toast/active', 'POST'],
   ['/dsh-task-toast/test', 'POST'], ['/dsh-task-toast/poll', 'GET'],
   ['/dsh-task-toast/version', 'GET'], ['/dsh-task-toast/check-update', 'POST'],
-  ['/dsh-task-toast/update', 'POST'], ['/dsh-task-toast/topmost', 'POST'],
-  ['/dsh-task-toast/card-action', 'POST'], ['/dsh-task-toast/card', 'POST'],
+  ['/dsh-task-toast/update', 'POST'],
   ['/dsh-task-toast/history', 'GET'], ['/dsh-task-toast/history/clear', 'POST'],
 ])
 try {
   host.apply(ctx)
-  assert.deepEqual(new Set(routes.keys()), new Set(methods.keys()), 'all fourteen routes are wrapped')
+  assert.deepEqual(new Set(routes.keys()), new Set(methods.keys()), 'all eleven routes are wrapped')
 
   for (const status of [401, 403]) {
     rejectionBehavior = () => status
@@ -101,9 +100,6 @@ try {
   }
   const version = await invoke('/dsh-task-toast/version', 'GET')
   assert.equal(version.response.code, 200, 'only undefined from the actual DSH admission function allows a route')
-  const retired = await invoke('/dsh-task-toast/card-action', 'POST')
-  assert.equal(retired.response.code, 410, 'the legacy card callback is unavailable even to authenticated callers')
-  assert.equal(retired.request.reads, 0, 'the retired route never parses a caller-supplied body')
   console.log('PASS HTTP admission: all routes require requestRejection; 401/403 and every unavailable or invalid guard fail closed before effects')
 } finally {
   for (const stop of disposers.reverse()) { try { stop() } catch {} }

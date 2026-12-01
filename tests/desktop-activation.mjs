@@ -22,10 +22,23 @@ assert.equal(lastLaunch.options.stdio, 'ignore')
 assert.equal(lastLaunch.options.env.ELECTRON_RUN_AS_NODE, undefined)
 assert.equal(lastLaunch.options.env.KEEP_ME, 'yes')
 assert.equal(env.ELECTRON_RUN_AS_NODE, '1', 'launching Desktop must not change the Host environment')
-for (const overrides of [{ env: { ...env, DSH_PROFILE: 'web' } }, { platform: 'darwin' }]) {
+for (const overrides of [{ env: { ...env, DSH_PROFILE: 'web' } }, { platform: 'linux' }, { platform: 'darwin', env: { ...env, DSH_PROFILE: 'web' } }]) {
   assert.deepEqual(await activateDesktopWindow({ ...settings, ...overrides }), { ok: true, supported: false })
 }
 assert.equal(launches, 1, 'web and other platforms must not start Desktop')
+const macEnv = { DSH_PROFILE: 'desktop', ELECTRON_RUN_AS_NODE: '1' }
+const checkedPaths = []
+const mac = { env: macEnv, platform: 'darwin', exists: (path) => { checkedPaths.push(path); return true }, launch }
+assert.deepEqual(await activateDesktopWindow(mac), { supported: true, ok: true })
+assert.equal(lastLaunch.file, '/usr/bin/open', 'macOS uses the system open command, not an environment-supplied path')
+assert.deepEqual(lastLaunch.args, ['dsh://open'])
+assert.equal(lastLaunch.options.shell, false)
+assert.equal(lastLaunch.options.env.ELECTRON_RUN_AS_NODE, undefined)
+assert.deepEqual(checkedPaths, ['/usr/bin/open'])
+assert.equal(launches, 2)
+assert.equal((await activateDesktopWindow({ ...mac, exists: () => false })).ok, false)
+assert.equal(launches, 2)
+launches = 1
 assert.equal((await activateDesktopWindow({ ...settings, exists: () => false })).ok, false)
 assert.equal(launches, 1)
 assert.equal((await activateDesktopWindow({ ...settings, launch() { throw Error('no permission') } })).ok, false)
@@ -57,4 +70,4 @@ for (const remoteAddress of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
   assert.equal(isDesktopActivationRequest({ headers, socket: { remoteAddress } }), true)
 }
 assert.equal(isDesktopActivationRequest({ headers, socket: { remoteAddress: '192.0.2.2' } }), false)
-console.log('PASS Desktop activation: fixed executable, Desktop-only, failure/timeout handling, actual proxy headers and origin restrictions')
+console.log('PASS Desktop activation: fixed Windows executable and macOS open command, Desktop-only, failure/timeout handling, actual proxy headers and origin restrictions')
